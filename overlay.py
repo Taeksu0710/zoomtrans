@@ -509,6 +509,9 @@ class SubtitleOverlay(QWidget):
         elapsed = int(now - self._started_at)
         self.elapsed_label.setText(f"{elapsed // 60:02d}:{elapsed % 60:02d}")
         warnings = [s.detail for s in (stt, translator, logger) if s and s.state == "error" and s.detail]
+        loss = self.store.runtime.get("audio_loss")
+        if loss:
+            warnings.append(loss.detail)
         if now < self.store.warning_until:
             warnings.insert(0, self.store.warning)
         self.warning_label.setText("\n".join(warnings))

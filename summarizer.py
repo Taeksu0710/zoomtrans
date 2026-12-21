@@ -1,5 +1,5 @@
 import httpx
-import ollama
+from local_ollama import local_client, close_client
 
 CHUNK_SYSTEM_PROMPT = (
     "당신은 회의록 정리 전문가입니다. 아래는 Zoom 회의 중 자동으로 기록된 "
@@ -43,7 +43,7 @@ SUMMARY_TIMEOUT  = 120  # 초
 class MeetingSummarizer:
     def __init__(self, model: str):
         self.model   = model
-        self._client = ollama.Client(timeout=httpx.Timeout(SUMMARY_TIMEOUT))
+        self._client = local_client(httpx.Timeout(SUMMARY_TIMEOUT))
 
     def _chat(self, system_prompt: str, user_content: str) -> str:
         response = self._client.chat(
@@ -54,33 +54,50 @@ class MeetingSummarizer:
             ],
             stream=False,
         )
-        return response["message"]["content"].strip()
+        if response.get("done_reason") == "length":
+            raise RuntimeError("요약이 모델의 출력 길이 제한으로 잘렸습니다.")
+        if not response.get("done") or response.get("done_reason") not in (None, "stop"):
+            raise RuntimeError("요약 응답이 중단되었습니다.")
+        text = response["message"]["content"].strip()
+        if not text:
+            raise RuntimeError("요약 결과가 비어 있습니다.")
+        return text
 
     def _split_into_chunks(self, text: str) -> list[str]:
-        entries = text.split("\n\n")
         chunks = []
-        current = ""
-        for entry in entries:
-            candidate = f"{current}\n\n{entry}" if current else entry
-            if len(candidate) > CHUNK_CHAR_LIMIT and current:
-                chunks.append(current)
-                current = entry
-            else:
-                current = candidate
-        if current:
-            chunks.append(current)
+        start = 0
+        while start < len(text):
+            end = start + CHUNK_CHAR_LIMIT
+            if end < len(text):
+                # Prefer whole entries, but also bound a single long utterance.
+                for separator in ("\n\n", "\n", " "):
+                    cut = text.rfind(separator, start + 1, end)
+                    if cut >= 0:
+                        end = cut + len(separator)
+                        break
+            chunk = text[start:end].strip()
+            if chunk:
+                chunks.append(chunk)
+            start = end
         return chunks
 
     def summarize_file(self, filepath: str) -> str:
-        with open(filepath, "r", encoding="utf-8") as f:
-            text = f.read()
-
-        if len(text) <= CHUNK_CHAR_LIMIT:
-            return self._chat(SINGLE_PASS_SYSTEM_PROMPT, text)
-
-        chunks = self._split_into_chunks(text)
-        partials = [self._chat(CHUNK_SYSTEM_PROMPT, chunk) for chunk in chunks]
-        combined = "\n\n".join(
-            f"[구간 {i+1}]\n{p}" for i, p in enumerate(partials)
-        )
-        return self._chat(FINAL_SYSTEM_PROMPT, combined)
+        try:
+            with open(filepath, encoding="utf-8") as f:
+                text = f.read().strip()
+            if not text:
+                raise RuntimeError("요약할 회의 내용이 없습니다.")
+            prompt = SINGLE_PASS_SYSTEM_PROMPT
+            while len(text) > CHUNK_CHAR_LIMIT:
+                chunks = self._split_into_chunks(text)
+                combined = "\n\n".join(
+                    f"[구간 {i}]\n{self._chat(CHUNK_SYSTEM_PROMPT, chunk)}"
+                    for i, chunk in enumerate(chunks, 1)
+                )
+                if len(combined) >= len(text):
+                    raise RuntimeError("구간 요약이 충분히 짧아지지 않았습니다.")
+                text = combined
+                prompt = FINAL_SYSTEM_PROMPT
+            return self._chat(prompt, text)
+        finally:
+            close_client(self._client)

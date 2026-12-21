@@ -16,7 +16,7 @@ def stop_pipeline(workers, on_progress=lambda name: None):
 
 class MeetingSession:
     def __init__(self, capture, transcriber, translator, logger, subtitle_queue,
-                 error_queue, log_filename, model, performance=None):
+                 error_queue, log_filename, model, performance=None, broadcast=None):
         self.capture = capture
         self.transcriber = transcriber
         self.translator = translator
@@ -26,6 +26,7 @@ class MeetingSession:
         self.log_filename = log_filename
         self.model = model
         self.performance = performance
+        self.broadcast = broadcast
         self._closing = threading.Event()
         self._startup_thread = None
 

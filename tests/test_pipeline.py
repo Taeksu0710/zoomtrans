@@ -249,7 +249,7 @@ class PipelineTests(unittest.TestCase):
             bus.put_nowait(item)
             q.put(item)
         t, client = self.make_translator(bus, q)
-        client.chat.side_effect = lambda **kwargs: iter([{"message": {"content": "번역"}}])
+        client.chat.side_effect = lambda **kwargs: iter([{"message": {"content": "번역"}, "done": True}])
         t._stop_event.set()
         t.start()
         t.stop()
@@ -331,7 +331,7 @@ class PipelineTests(unittest.TestCase):
                               np.full(8000, 0.1, dtype=np.float32)):
                     t.audio_queue.put(chunk)
                 translator, client = self.make_translator(bus, t.text_queue)
-                client.chat.side_effect = lambda **kwargs: iter([{"message": {"content": "최종 번역"}}])
+                client.chat.side_effect = lambda **kwargs: iter([{"message": {"content": "최종 번역"}, "done": True}])
                 path = Path(d) / "meeting.txt"
                 logger = TranscriptLogger(logs, str(path))
                 # Drain mode must start before STT stops, because STT is still

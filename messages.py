@@ -1,8 +1,11 @@
 """Messages shared by STT, translation, subtitles and the transcript writer."""
 
 import threading
+from collections import OrderedDict
 from dataclasses import dataclass, field
 from datetime import datetime
+
+MAX_HISTORY = 100
 
 
 @dataclass(frozen=True)
@@ -56,28 +59,49 @@ class Broadcaster:
     def __init__(self, subtitle_queue, log_queue):
         self._subtitle_queue = subtitle_queue
         self._log_queue = log_queue
-        self._latest = {}
+        # Keep revision metadata only. A slow translator may outlive the UI history.
+        self._latest = OrderedDict()
+        self._pending = {}
+        self.warnings = {}
         self._lock = threading.RLock()
 
     def is_current(self, event):
         with self._lock:
+            if event.utterance_id in self._pending:
+                return self._pending[event.utterance_id] == event.revision
             current = self._latest.get(event.utterance_id)
-            return current is None or (
-                current.revision == event.revision and current.kind == "en_only"
-            )
+            return current is None or current == (event.revision, "en_only")
+
+    @property
+    def pending_translations(self):
+        with self._lock:
+            return len(self._pending)
 
     def put_nowait(self, event):
         with self._lock:
             if isinstance(event, RuntimeStatus):
+                if event.state == "warning":
+                    self.warnings[event.component] = event.detail
                 self._subtitle_queue.put_nowait(event)
                 return
+            identity = event.utterance_id
             if event.kind in {"en_only", "native", "discard"}:
-                current = self._latest.get(event.utterance_id)
-                if current and event.revision <= current.revision:
+                revision = self._pending.get(identity, self._latest.get(identity, (-1, ""))[0])
+                if event.revision <= revision:
                     return
-                self._latest[event.utterance_id] = event
-            elif event.utterance_id and not self.is_current(event):
-                return
+                self._latest[identity] = (event.revision, event.kind)
+                self._latest.move_to_end(identity)
+                if len(self._latest) > MAX_HISTORY:
+                    self._latest.popitem(last=False)
+                if event.kind == "en_only" and event.final:
+                    self._pending[identity] = event.revision
+                else:
+                    self._pending.pop(identity, None)
+            elif identity:
+                if self._pending.get(identity) != event.revision:
+                    return
+                if event.kind in {"en_ko", "en_error", "en_skip"}:
+                    del self._pending[identity]
             self._subtitle_queue.put_nowait(event)
             if event.final and event.kind in self.LOGGABLE_TYPES:
                 self._log_queue.put_nowait(event)

@@ -57,7 +57,7 @@ class StreamingTranscriber(Transcriber):
                 no_speech_threshold=NO_SPEECH_THRESHOLD, word_timestamps=False,
             )
         except Exception as e:
-            print(f"[STT-스트리밍] 중간 인식 오류 (건너뜀): {e}")
+            print(f"[STT-스트리밍] 중간 인식 오류 (건너뜀): {type(e).__name__}")
             return
         finally:
             # Measure the interval from completion, including slow inference.

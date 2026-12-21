@@ -34,13 +34,15 @@ class TranscriptLogger:
                 now = msg.timestamp.strftime("%H:%M:%S")
                 # Original and translation may be separated by other utterances.
                 # Keep the same reference and recognition time on both lines.
-                reference = msg.utterance_id[:8]
+                reference = f"[{msg.utterance_id[:8]}]"
+                if msg.incomplete and msg.finish_reason in {"recognition_recovery", "audio_limit"}:
+                    reference += " [미완성]"
                 if msg.kind == "en_only":
-                    f.write(f"[{now}] [EN] [{reference}] {msg.text}\n\n")
+                    f.write(f"[{now}] [EN] {reference} {msg.text}\n\n")
                 elif msg.kind == "en_ko":
-                    f.write(f"[{now}] [KO] [{reference}] {msg.translation}\n\n")
+                    f.write(f"[{now}] [KO] {reference} {msg.translation}\n\n")
                 elif msg.kind == "native":
-                    f.write(f"[{now}] [KO] [{reference}] {msg.text}\n\n")
+                    f.write(f"[{now}] [KO] {reference} {msg.text}\n\n")
                 f.flush()
 
         print(f"[로그] 저장 완료: {self.filepath}")

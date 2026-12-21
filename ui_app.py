@@ -152,6 +152,9 @@ class DesktopController(QObject):
         self.error_timer = QTimer(self)
         self.error_timer.setInterval(100)
         self.error_timer.timeout.connect(self._poll_errors)
+        self.progress_timer = QTimer(self)
+        self.progress_timer.setInterval(250)
+        self.progress_timer.timeout.connect(self._refresh_progress)
         self.stopped.connect(self._stopped)
         self.progress.connect(self._progress)
         self.app.setQuitOnLastWindowClosed(False)
@@ -184,7 +187,7 @@ class DesktopController(QObject):
         if self.args.device.lower() == "system" and not self.args.silent:
             self.dialog = ChoiceDialog(
                 "ZoomTrans", "회의 소리를 어떻게 들을까요?",
-                [("스피커로 듣기", False), ("무음 · 자막만", True)], False,
+                [("스피커로 듣기", False), ("무음 · 자막만", True)], None,
             )
             self.dialog.selected.connect(self._start_session)
             self.dialog.show()
@@ -193,6 +196,9 @@ class DesktopController(QObject):
 
     def _start_session(self, silent):
         if self.closing:
+            return
+        if silent is None:
+            self.finish()
             return
         try:
             self.session = self.session_factory(self.args, silent)
@@ -240,6 +246,8 @@ class DesktopController(QObject):
         self.session.translator.begin_drain()
         self.dialog = ProgressDialog("회의 마무리", "남은 발화와 회의록을 저장하고 있습니다…")
         self.dialog.show()
+        self._progress("오디오 캡처")
+        self.progress_timer.start()
 
         def worker():
             try:
@@ -252,11 +260,21 @@ class DesktopController(QObject):
         self._shutdown_thread.start()
 
     def _progress(self, name):
+        self._progress_name = name
+        self._refresh_progress()
+
+    def _refresh_progress(self):
         if isinstance(self.dialog, ProgressDialog):
-            self.dialog.message.setText(f"{name} 마무리 중…\n남은 발화와 회의록을 저장하고 있습니다.")
+            bus = getattr(self.session, "broadcast", None)
+            count = f" · 남은 번역 {bus.pending_translations}건" if bus else ""
+            self.dialog.message.setText(
+                f"{self._progress_name} 마무리 중…{count}\n남은 발화와 회의록을 저장하고 있습니다.")
 
     def _stopped(self, errors):
+        self.progress_timer.stop()
         self.errors.extend(errors)
+        bus = getattr(self.session, "broadcast", None)
+        warning = "\n".join(bus.warnings.values()) if bus else ""
         if self.dialog:
             self.dialog.hide()
         if self.session:
@@ -266,6 +284,8 @@ class DesktopController(QObject):
             except queue.Empty:
                 pass
         if self.errors:
+            if warning:
+                self.errors.append(warning)
             self.exit_code = 1
             dialog = QDialog()
             dialog.setWindowTitle("ZoomTrans · 오류")
@@ -282,10 +302,14 @@ class DesktopController(QObject):
             dialog.show()
         elif self.session and self.has_transcript(self.session.log_filename):
             self.dialog = ChoiceDialog(
-                "회의록 저장 완료", "회의록을 요약할까요?",
+                "회의록 저장 완료", (warning + "\n\n" if warning else "") + "회의록을 요약할까요?",
                 [("요약 만들기", True), ("마치기", False)], False,
             )
             self.dialog.selected.connect(self._summary_choice)
+            self.dialog.show()
+        elif warning:
+            self.dialog = ChoiceDialog("회의 마무리", warning, [("닫기", False)], False)
+            self.dialog.selected.connect(self.finish)
             self.dialog.show()
         else:
             self.finish()

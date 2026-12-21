@@ -235,6 +235,22 @@ class RoutingTests(unittest.TestCase):
         self.assertEqual(context[0]["original"], LONG)
         self.assertEqual(context[0]["translation"], "")
 
+    def test_stream_without_done_rejects_partial_text_or_falls_back(self):
+        for content, expected in (("Short.", []), (LONG, ["기본 모델"])):
+            with self.subTest(content=content):
+                partial = iter([{"message": {"content": "중단된 내용"}, "done": False}])
+                worker, client, ui, logs, bus = self.worker(
+                    [source("a", content)], [partial, response("기본 모델")])
+                worker._stop_event.set()
+                with patch("builtins.print") as output:
+                    worker._run()
+                self.assertNotIn("기본 모델", str(output.call_args_list))
+                self.assertEqual(client.chat.call_count, 1 + len(expected))
+                self.assertEqual([e.translation for e in logs.queue if e.kind == "en_ko"], expected)
+                self.assertEqual(bus.pending_translations, 0)
+                self.assertNotIn("중단된 내용", str(list(ui.queue)))
+                self.assertNotIn("중단된 내용", str(worker._context))
+
     def test_missing_model_is_not_requested_repeatedly(self):
         worker, client, _, _, _ = self.worker(replies=[ollama.ResponseError("missing", status_code=404),
                                                      response(), response()])

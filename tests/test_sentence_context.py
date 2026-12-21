@@ -14,7 +14,7 @@ from unittest.mock import Mock, patch
 
 import numpy as np
 
-from messages import AudioChunk, Broadcaster, SubtitleEvent
+from messages import AudioChunk, Broadcaster, RuntimeStatus, SubtitleEvent
 from sentence_boundary import is_incomplete, split_sentences
 from transcriber import Transcriber
 from translator import Translator
@@ -147,6 +147,40 @@ class SentenceTests(unittest.TestCase):
                          " ".join(f"word{i}" for i in range(14)) + " last segment finishes.")
         self.assertNotIn(jobs[0].finish_reason, {"audio_limit", "phrase_limit"})
         self.assertLess(len(recognize.call_args_list[-1].args[0]), 160000)
+
+    def test_window_rotation_recovers_text_if_last_recognition_fails(self):
+        window = self.aligned_result(" ".join(f"word{i}" for i in range(14)), spacing=2)
+        for failure in (RuntimeError("decode failed"), {"text": ""}, {"text": "la la la la"}):
+            with self.subTest(failure=failure):
+                t = Transcriber("small", queue.Queue(), queue.Queue(), queue.Queue())
+                t._warmup = Mock()
+                t._calibrate_silence_threshold = Mock(return_value=.005)
+                t.audio_queue.put(speech(30))
+                t._stop_event.set()
+                with patch("transcriber.mlx_whisper.transcribe", side_effect=[window] * 6 + [failure]):
+                    t._run()
+                job = t.text_queue.get_nowait()
+                self.assertTrue(t.text_queue.empty())
+                self.assertEqual(job.text, window["text"])
+                self.assertEqual(job.finish_reason, "recognition_recovery")
+                self.assertTrue(job.incomplete)
+                self.assertTrue(any(isinstance(e, RuntimeStatus) and e.state == "warning"
+                                    for e in t.subtitle_queue.queue))
+
+    def test_recovery_skips_already_saved_sentence(self):
+        t = Transcriber("small", queue.Queue(), queue.Queue(), queue.Queue())
+        result = self.aligned_result("The work is done. If we wait")
+        t._finish_scan(result["text"], "en", result, 128000)
+        t._recognition_failed()
+        self.assertEqual([job.text for job in t.text_queue.queue], ["The work is done.", "If we wait"])
+
+    def test_missing_alignment_caps_recognition_at_sixty_seconds_and_keeps_tail(self):
+        _, jobs, _, calls = self.run_audio([speech(61)], ["If we wait"] * 13 + ["First.", "Last."])
+        self.assertEqual(max(len(c.args[0]) for c in calls.call_args_list), 60 * 16000)
+        self.assertEqual([job.text for job in jobs], ["First.", "Last."])
+        self.assertTrue(jobs[0].incomplete)
+        self.assertEqual(jobs[0].finish_reason, "audio_limit")
+        self.assertEqual(jobs[1].audio_seconds, 1)
 
     def test_silence_fallback_reuses_candidate_at_one_point_two_seconds(self):
         _, jobs, _, recognize = self.run_audio(
@@ -375,6 +409,17 @@ class ContextTests(unittest.TestCase):
 
 
 class CaptureAndDiagnosticsTests(unittest.TestCase):
+    def test_queue_overflow_reports_total_and_defers_disk_io_until_stop(self):
+        metrics, ui = Mock(), queue.Queue()
+        capture = AudioCapture(None, queue.Queue(maxsize=1), status_sink=ui, performance=metrics)
+        for _ in range(4):
+            capture._callback(speech(.1)[:, None], 1600, None, None)
+        self.assertIn("0.3초", [e.detail for e in ui.queue if e.component == "audio_loss"][-1])
+        metrics.assert_not_called()
+        capture.stop()
+        capture.stop()
+        metrics.assert_called_once_with("audio_loss", dropped_seconds=.3)
+
     def test_capture_keeps_timestamp_and_owned_audio_when_queue_is_full(self):
         q = queue.Queue(maxsize=1)
         capture = AudioCapture(None, q)

@@ -31,6 +31,33 @@ def original(identity="a", text="We should review the schedule before Friday."):
 
 
 class StoreTests(unittest.TestCase):
+    def test_ten_thousand_utterances_drop_history_but_finish_old_translation_once(self):
+        ui, logs = queue.Queue(), queue.Queue()
+        bus, store = Broadcaster(ui, logs), SubtitleStore()
+        store.freeze(True)
+        first = original("0")
+        for i in range(10000):
+            event = original(str(i))
+            bus.put_nowait(event)
+            store.apply(ui.get_nowait())
+            logs.get_nowait()
+            if i:
+                bus.put_nowait(replace(event, kind="en_ko", translation="완료"))
+                store.apply(ui.get_nowait())
+                logs.get_nowait()
+        self.assertEqual(bus.pending_translations, 1)
+        self.assertEqual(len(bus._latest), 100)
+        late = replace(first, kind="en_ko", translation="늦은 번역")
+        bus.put_nowait(late)
+        self.assertFalse(store.apply(ui.get_nowait()))
+        self.assertEqual(logs.get_nowait(), late)
+        bus.put_nowait(late)
+        self.assertTrue(logs.empty())
+        self.assertEqual(bus.pending_translations, 0)
+        self.assertEqual(store.unseen_count, 10000)
+        self.assertEqual(len(store.pairs), 100)
+        self.assertEqual(store.pairs[0]["id"], "9900")
+
     def test_frozen_view_keeps_snapshot_while_model_revises_and_counts_unique_new_speech(self):
         model = SubtitleStore()
         first = original()
@@ -372,12 +399,71 @@ class QtTests(unittest.TestCase):
         self.assertEqual(spy.count(), 1)
         self.assertEqual(spy.at(0), [False])
 
+    def test_mode_close_and_escape_cancel_without_creating_session(self):
+        for escape in (True, False):
+            factory = Mock()
+            args = types.SimpleNamespace(device="system", silent=False)
+            controller = DesktopController(self.app, args, factory, lambda path: False)
+            controller._choose_mode()
+            self.widgets.append(controller.dialog)
+            if escape:
+                QTest.keyClick(controller.dialog, Qt.Key.Key_Escape)
+            else:
+                controller.dialog.close()
+            self.pump()
+            factory.assert_not_called()
+            self.assertFalse(controller.dialog.isVisible())
+
+    def test_shutdown_progress_includes_running_translation(self):
+        bus = Broadcaster(queue.Queue(), queue.Queue())
+        controller = DesktopController(self.app, None, None, None)
+        controller.session = types.SimpleNamespace(broadcast=bus)
+        controller.dialog = ProgressDialog("Test", "Saving")
+        self.widgets.append(controller.dialog)
+        item = original()
+        bus.put_nowait(item)
+        controller._progress("번역")
+        self.assertIn("남은 번역 1건", controller.dialog.message.text())
+        bus.put_nowait(replace(item, kind="en_error"))
+        controller._refresh_progress()
+        self.assertIn("남은 번역 0건", controller.dialog.message.text())
+        controller.finish()
+
     def test_progress_window_cannot_abandon_shutdown(self):
         dialog = ProgressDialog("Saving", "Saving remaining speech")
         self.widgets.append(dialog)
         dialog.show()
         dialog.reject()
         self.assertTrue(dialog.isVisible())
+
+    def test_loss_and_recovery_warnings_survive_status_updates(self):
+        window = self.window()
+        for event in (RuntimeStatus("audio_loss", "warning", "누락 0.3초"),
+                      RuntimeStatus("recovery", "warning", "이전 결과 복구"),
+                      RuntimeStatus("input", "level", level=.3), RuntimeStatus("stt", "ready")):
+            window.subtitle_queue.put_nowait(event)
+        window._poll()
+        self.assertTrue(window.warning_label.isVisible())
+        self.assertIn("0.3초", window.warning_label.text())
+        self.assertIn("복구", window.warning_label.text())
+        window.store.warning_until = 0
+        window._poll()
+        self.assertEqual(window.warning_label.text(), "누락 0.3초")
+
+    def test_empty_summary_does_not_create_a_file_or_report_success(self):
+        path = Path(self.temp.name) / "meeting.txt"
+        path.write_text("[EN] Meeting")
+        dialog = SummaryDialog(str(path), "test")
+        self.widgets.append(dialog)
+        with patch("ollama.Client") as factory:
+            factory.return_value.chat.return_value = {"message": {"content": "  "}, "done": True}
+            dialog.start()
+            dialog._worker_thread.join(3)
+            self.pump()
+        self.assertIn("요약 실패", dialog.message.text())
+        self.assertTrue(dialog.close_button.isEnabled())
+        self.assertFalse(path.with_name("meeting_summary.txt").exists())
+        self.assertEqual(path.read_text(), "[EN] Meeting")
 
     def test_native_quit_event_is_routed_to_shutdown_signal(self):
         spy = QSignalSpy(self.app.quit_requested)

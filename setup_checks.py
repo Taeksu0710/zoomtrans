@@ -3,6 +3,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from transcriber import MLX_MODELS
+from local_ollama import local_client, close_client
 
 
 @dataclass(frozen=True)
@@ -22,7 +23,6 @@ def whisper_cached(model):
 
 
 def check_setup(args):
-    import ollama
     import sounddevice as sd
     issues = []
     if args.device.lower() == "system":
@@ -32,7 +32,7 @@ def check_setup(args):
                 issues.append("BlackHole 16ch를 설치한 뒤 다시 확인해 주세요.")
         except Exception:
             issues.append("오디오 입력 장치를 확인할 수 없습니다.")
-    client = ollama.Client(timeout=3)
+    client = local_client(timeout=3)
     try:
         names = {m.model for m in client.list().models}
         tag = args.model if ":" in args.model else args.model + ":latest"
@@ -41,9 +41,7 @@ def check_setup(args):
     except Exception:
         issues.append("Ollama 앱을 설치하고 실행한 뒤 다시 확인해 주세요.")
     finally:
-        transport = getattr(client, "_client", None)
-        if transport:
-            transport.close()
+        close_client(client)
     missing = not whisper_cached(args.whisper_model)
     if missing:
         issues.append(f"Whisper {args.whisper_model} 모델이 없습니다. 아래 다운로드 버튼으로 준비할 수 있습니다.")

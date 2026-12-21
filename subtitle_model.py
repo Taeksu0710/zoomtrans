@@ -1,18 +1,15 @@
 """UI-independent subtitle state, including a frozen presentation snapshot."""
 
 import time
-from messages import RuntimeStatus
-
-MAX_HISTORY = 100
+from messages import MAX_HISTORY, RuntimeStatus
 
 
 class SubtitleStore:
     def __init__(self):
         self.pairs = []
-        self._retired_ids = set()
+        self._trimmed = False
         self._snapshot = None
-        self._known_at_freeze = set()
-        self._unseen_ids = set()
+        self._unseen_count = 0
         self.runtime = {}
         self.input_level = 0.0
         self.input_updated_at = 0.0
@@ -25,7 +22,7 @@ class SubtitleStore:
 
     @property
     def unseen_count(self):
-        return len(self._unseen_ids)
+        return self._unseen_count
 
     @property
     def visible_pairs(self):
@@ -33,16 +30,19 @@ class SubtitleStore:
 
     def freeze(self, enabled):
         if enabled and not self.frozen:
+            for pair in self.pairs:
+                pair["unseen"] = False
             self._snapshot = [dict(pair) for pair in self.pairs]
-            self._known_at_freeze = self._retired_ids | {p["id"] for p in self.pairs}
         elif not enabled:
             self._snapshot = None
-            self._known_at_freeze.clear()
-            self._unseen_ids.clear()
+            self._unseen_count = 0
 
     def apply(self, event):
         if isinstance(event, RuntimeStatus):
-            if event.component == "input" and event.state == "level":
+            if event.component == "recovery" and event.state == "warning":
+                self.warning = event.detail
+                self.warning_until = time.monotonic() + 8
+            elif event.component == "input" and event.state == "level":
                 self.input_level = max(0.0, min(1.0, event.level))
                 self.input_updated_at = time.monotonic()
             else:
@@ -52,27 +52,31 @@ class SubtitleStore:
             self.warning = event.text
             self.warning_until = time.monotonic() + 8
             return False
-        if event.utterance_id in self._retired_ids:
-            return False
         pair = next((p for p in self.pairs if p["id"] == event.utterance_id), None)
         if pair and event.revision < pair["revision"]:
             return False
         if event.kind == "discard":
-            self._retired_ids.add(event.utterance_id)
-            self._unseen_ids.discard(event.utterance_id)
+            self._trimmed = True
             if pair:
+                if self.frozen and pair["unseen"]:
+                    self._unseen_count -= 1
                 self.pairs.remove(pair)
                 return True
             return False
         if event.kind not in {"en_only", "native", "ko_partial", "en_ko", "en_skip", "en_error"}:
             return False
         if pair is None:
-            pair = {"id": event.utterance_id, "revision": -1}
+            # The live bus always enqueues the original first. Once entries have
+            # been removed, a result alone must never put an old row back.
+            if self._trimmed and event.kind not in {"en_only", "native"}:
+                return False
+            pair = {"id": event.utterance_id, "revision": -1, "unseen": self.frozen}
             self.pairs.append(pair)
-            self._retired_ids.update(p["id"] for p in self.pairs[:-MAX_HISTORY])
-            self.pairs = self.pairs[-MAX_HISTORY:]
-            if self.frozen and event.utterance_id not in self._known_at_freeze:
-                self._unseen_ids.add(event.utterance_id)
+            if len(self.pairs) > MAX_HISTORY:
+                self.pairs.pop(0)
+                self._trimmed = True
+            if self.frozen:
+                self._unseen_count += 1
         if event.revision > pair["revision"]:
             pair.update(
                 revision=event.revision, en=event.text, ko=None,

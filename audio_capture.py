@@ -7,6 +7,7 @@ import numpy as np
 import sounddevice as sd
 from messages import SubtitleEvent, RuntimeStatus
 from messages import AudioChunk
+from performance import record
 from time import monotonic
 
 
@@ -33,10 +34,12 @@ def find_device_index(name: str) -> int | None:
 
 
 class AudioCapture:
-    def __init__(self, device: str | int | None, audio_queue: queue.Queue, status_sink=None):
+    def __init__(self, device: str | int | None, audio_queue: queue.Queue, status_sink=None, performance=None):
         self.audio_queue = audio_queue
         self.device = device
         self._status_sink = status_sink
+        self._performance = performance
+        self._dropped_samples = 0
         self._stream = None
         self._stop_event = threading.Event()
 
@@ -53,10 +56,17 @@ class AudioCapture:
         except queue.Full:
             # STT가 따라가지 못하면 가장 오래된 청크 버리고 새 것 추가
             try:
-                self.audio_queue.get_nowait()
-                self.audio_queue.put_nowait(captured)
+                dropped = self.audio_queue.get_nowait()
             except queue.Empty:
-                pass
+                # The STT worker already drained the queue.
+                dropped = None
+            self.audio_queue.put_nowait(captured)
+            if dropped is not None:
+                self._dropped_samples += len(dropped.samples)
+                if self._status_sink is not None:
+                    self._status_sink.put_nowait(RuntimeStatus(
+                        "audio_loss", "warning",
+                        f"음성인식 지연으로 입력이 총 {self._dropped_samples / SAMPLE_RATE:.1f}초 누락되었습니다."))
 
     def start(self):
         device_index = None
@@ -82,11 +92,17 @@ class AudioCapture:
 
     def stop(self):
         stream, self._stream = self._stream, None
-        if stream is not None:
-            try:
-                stream.stop()
-            finally:
-                stream.close()
+        try:
+            if stream is not None:
+                try:
+                    stream.stop()
+                finally:
+                    stream.close()
+        finally:
+            # Never perform file I/O in the PortAudio callback.
+            if self._dropped_samples:
+                record(self._performance, "audio_loss", dropped_seconds=self._dropped_samples / SAMPLE_RATE)
+                self._dropped_samples = 0
         print("[오디오] 캡처 중지")
 
 
@@ -101,10 +117,11 @@ class SystemAudioCapture:
 
     STATUS_COOLDOWN = 60.0  # 초 — 반복되는 재전환 경고를 배너로 스팸하지 않도록
 
-    def __init__(self, audio_queue: queue.Queue, silent: bool = False, status_sink=None):
+    def __init__(self, audio_queue: queue.Queue, silent: bool = False, status_sink=None, performance=None):
         self.audio_queue      = audio_queue
         self._silent          = silent
         self._status_sink     = status_sink
+        self._performance     = performance
         self._original_output = None
         self._multi_out_id    = None
         self._created_device  = False
@@ -301,7 +318,8 @@ class SystemAudioCapture:
 
         self._verify_output()
         self._capture = AudioCapture(device=self.BLACKHOLE_NAME,
-                                     audio_queue=self.audio_queue, status_sink=self._status_sink)
+                                     audio_queue=self.audio_queue, status_sink=self._status_sink,
+                                     performance=self._performance)
         self._capture.start()
 
         self._monitor_thread = threading.Thread(

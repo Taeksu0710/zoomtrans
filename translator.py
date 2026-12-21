@@ -9,6 +9,7 @@ from messages import SubtitleEvent, RuntimeStatus
 import httpx
 import ollama
 from performance import record
+from local_ollama import local_client, close_client
 
 SYSTEM_PROMPT = (
     "당신은 전문 영어-한국어 회의 통역사입니다. "
@@ -66,9 +67,7 @@ class Translator:
         self._thread        = None
         self._context       = deque(maxlen=CONTEXT_SIZE)
         # 30초 타임아웃 클라이언트
-        self._client = ollama.Client(
-            timeout=httpx.Timeout(OLLAMA_TIMEOUT)
-        )
+        self._client = local_client(httpx.Timeout(OLLAMA_TIMEOUT))
 
     def _unsupported_thinking(self, exc, model):
         if model in self._thinking_unsupported:
@@ -181,6 +180,7 @@ class Translator:
                 options={**OLLAMA_OPTIONS, "num_predict": budget},
             )
             korean, reason, metrics = "", None, {}
+            completed = False
             try:
                 for chunk in stream:
                     if not self._is_current(event):
@@ -189,9 +189,11 @@ class Translator:
                     if chunk.get("done_reason"):
                         reason = chunk["done_reason"]
                     if chunk.get("done"):
+                        completed = True
                         metrics = {name: chunk.get(name) for name in (
                             "load_duration", "prompt_eval_duration", "eval_duration",
                             "prompt_eval_count", "eval_count")}
+                        break
             finally:
                 close = getattr(stream, "close", None)
                 if close:
@@ -200,6 +202,8 @@ class Translator:
                        model=model,
                        seconds=time.monotonic() - started, token_budget=budget,
                        done_reason=reason, **metrics)
+            if not completed or reason not in (None, "stop", "length"):
+                raise RuntimeError("번역 응답이 완료되기 전에 중단되었습니다.")
             if reason != "length":
                 return korean.strip()
         raise RuntimeError("번역 길이 제한 초과: 완성되지 않은 번역은 표시하지 않습니다.")
@@ -300,7 +304,6 @@ class Translator:
                     korean = self._translate(event)
                     if korean:
                         self._status("ready")
-                        print(f"[번역] {korean}")
                         self.subtitle_queue.put_nowait(replace(
                             event, kind="en_ko", translation=korean,
                             translation_model=self._last_model, translation_fallback=self._last_fallback,
@@ -316,7 +319,7 @@ class Translator:
                 except Exception as e:
                     reason = "번역 시간 초과" if isinstance(e, httpx.TimeoutException) else f"번역 실패: {e}"
                     self._status("error", reason)
-                    print(f"[번역] {reason}")
+                    print(f"[번역] 요청 실패: {type(e).__name__}")
                     self.subtitle_queue.put_nowait(replace(event, kind="en_error", error=reason,
                         translation_model=self._last_model, translation_fallback=self._last_fallback))
                 finally:
@@ -331,11 +334,7 @@ class Translator:
                            speech_to_result_seconds=(max(0.0, finished - event.speech_ended_at)
                                                      if event.speech_ended_at else None))
         finally:
-            # Ollama's public client API has no close() in older versions.
-            close = (getattr(self._client, "close", None) or
-                     getattr(getattr(self._client, "_client", None), "close", None))
-            if close:
-                close()
+            close_client(self._client)
 
     def start(self):
         self._thread = threading.Thread(target=self._run, daemon=True)

@@ -6,6 +6,8 @@ import argparse
 import queue
 import sys
 from datetime import datetime
+from pathlib import Path
+from tempfile import mkstemp
 from app_paths import VERSION, default_log_dir
 
 from audio_capture import AudioCapture, SystemAudioCapture, list_devices, CHUNK_SECONDS
@@ -42,15 +44,16 @@ def parse_args():
 예시:
   python main.py --list-devices
   python main.py                              # 시작 시 모드 선택 다이얼로그
-  python main.py --silent                     # 무음 모드 (다이얼로그 생략)
+  python main.py --silent                     # 무음 모드 (소리 선택 창 생략)
   python main.py --device "BlackHole 16ch"   # BlackHole 직접 지정
   python main.py --device "BlackHole 16ch" --whisper-model medium
 
-속도 우선 설정 (이미 캐시돼 있어 바로 실행 가능):
-  python main.py --whisper-model small        # large-v3 대비 훨씬 빠름, 정확도는 약간 낮음
+속도 우선 설정:
+  python main.py --whisper-model small        # 더 작은 음성인식 모델 사용
   python main.py --stt-mode streaming         # 발화 중 영어 자막을 조기에 표시 (실험적)
 
-  (medium/base/tiny는 오프라인 환경(HF_HUB_OFFLINE=1)이라 최초 다운로드가 필요합니다.)
+  선택한 Whisper 모델이 없으면 시작 준비 창에서 다운로드하세요.
+  번역과 요약은 127.0.0.1:11434의 Ollama만 사용합니다.
         """,
     )
     parser.add_argument("--list-devices", action="store_true", help="오디오 입력 장치 목록 출력")
@@ -80,15 +83,18 @@ def parse_args():
 
 def create_session(args, silent):
     os.makedirs(args.log_dir, exist_ok=True)
-    filename = os.path.join(args.log_dir, f"meeting_{datetime.now().strftime('%Y%m%d_%H%M%S')}.txt")
+    prefix = datetime.now().strftime("meeting_%Y%m%d_%H%M%S_")
+    fd, filename = mkstemp(dir=args.log_dir, prefix=prefix, suffix=".txt")
+    os.close(fd)
+    path = Path(filename)
     audio_queue = queue.Queue(maxsize=round(50 / CHUNK_SECONDS))
-    performance = PerformanceLogger(filename.replace(".txt", "_performance.jsonl"))
+    performance = PerformanceLogger(path.with_name(path.stem + "_performance.jsonl"))
     text_queue, subtitle_queue, log_queue, error_queue = [queue.Queue() for _ in range(4)]
     broadcast = Broadcaster(subtitle_queue, log_queue)
     if args.device.lower() == "system":
-        capture = SystemAudioCapture(audio_queue, silent=silent, status_sink=broadcast)
+        capture = SystemAudioCapture(audio_queue, silent=silent, status_sink=broadcast, performance=performance)
     else:
-        capture = AudioCapture(args.device, audio_queue, status_sink=broadcast)
+        capture = AudioCapture(args.device, audio_queue, status_sink=broadcast, performance=performance)
     cls = StreamingTranscriber if args.stt_mode == "streaming" else Transcriber
     transcriber = cls(args.whisper_model, audio_queue, text_queue, broadcast, error_queue,
                       performance=performance)
@@ -100,7 +106,7 @@ def create_session(args, silent):
     logger = TranscriptLogger(log_queue, filename, error_queue, status_sink=broadcast)
     print(f"[회의] STT={args.stt_mode} · 저장={filename}")
     return MeetingSession(capture, transcriber, translator, logger, subtitle_queue,
-                          error_queue, filename, args.model, performance=performance)
+                          error_queue, filename, args.model, performance=performance, broadcast=broadcast)
 
 
 def main():

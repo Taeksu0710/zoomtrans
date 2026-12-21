@@ -47,7 +47,7 @@ class DistributionTests(unittest.TestCase):
             result = check_setup(args)
             self.assertEqual(len(result.issues), 3)
             self.assertTrue(result.whisper_missing)
-            client.return_value._client.close.assert_called_once()
+            client.return_value.close.assert_called_once()
 
     def test_ready_and_named_input_dont_require_blackhole(self):
         args = SimpleNamespace(device="custom-input", model="base", whisper_model="small")

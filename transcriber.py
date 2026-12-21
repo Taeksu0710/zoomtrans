@@ -37,8 +37,9 @@ SILENCE_TRIGGER   = 0.6
 FORCE_SILENCE = 1.2
 SENTENCE_SCAN = 8.0
 SCAN_INTERVAL = 4.0
-# Rotate the recognition window, never finalize an unfinished sentence by time.
+# Prefer word-aligned rotation. Bound the window if alignment repeatedly fails.
 MAX_BUFFER        = 28.0
+RECOVERY_SAMPLES = 60 * SAMPLE_RATE
 CHUNK_SAMPLES = int(SAMPLE_RATE * 0.1)
 MIN_BUFFER        = 0.5  # "Yes" 같은 짧은 단답도 인식 대상에 포함 (기존 1.0)
 CALIBRATION_SEC   = 2.0
@@ -138,6 +139,7 @@ class Transcriber:
         self._stt_seconds = 0.0
         self._audio_seconds = 0.0
         self._carry_text = ""
+        self._recovery_text = None
         self._scan_mode = False
         self._retain_from = None
         self._next_scan = int(SAMPLE_RATE * SENTENCE_SCAN)
@@ -207,13 +209,12 @@ class Transcriber:
                 continue
             # Handle oversized inputs/calibration chunks without exceeding the
             # same boundaries used for normal 100ms capture callbacks.
-            if len(chunk) > CHUNK_SAMPLES:
-                pieces = [AudioChunk(chunk[i:i + CHUNK_SAMPLES],
-                          captured_at - (len(chunk) - min(i + CHUNK_SAMPLES, len(chunk))) / SAMPLE_RATE
-                          if captured_at else 0.0)
-                          for i in range(0, len(chunk), CHUNK_SAMPLES)]
-                pending.extendleft(reversed(pieces))
-                continue
+            limit = min(CHUNK_SAMPLES, RECOVERY_SAMPLES - len(buffer))
+            if len(chunk) > limit:
+                pending.appendleft(AudioChunk(chunk[limit:], captured_at))
+                if captured_at:
+                    captured_at -= (len(chunk) - limit) / SAMPLE_RATE
+                chunk = chunk[:limit]
             rms = float(np.sqrt(np.mean(chunk ** 2)))
             voiced = rms >= silence_rms
             if not len(buffer) and not voiced:
@@ -226,7 +227,9 @@ class Transcriber:
                 self._candidate = None
                 self._checked = False
                 self.subtitle_queue.put_nowait(RuntimeStatus("stt", "collecting"))
-            if silence_samples >= int(SAMPLE_RATE * FORCE_SILENCE):
+            if len(buffer) >= RECOVERY_SAMPLES:
+                finalize("audio_limit")
+            elif silence_samples >= int(SAMPLE_RATE * FORCE_SILENCE):
                 finalize("silence_limit")
             elif silence_samples >= SILENCE_TRIGGER_SAMPLES and not self._checked:
                 finalize()
@@ -260,10 +263,30 @@ class Transcriber:
                 "discard", utterance_id=self._utterance_id, revision=self._revision,
             ))
 
+    def _recognition_failed(self, warning=""):
+        if self._scan_mode:
+            if warning:
+                self.subtitle_queue.put_nowait(SubtitleEvent("status", text=warning))
+            return False
+        if self._recovery_text:
+            text, language = self._recovery_text
+            self._publish_parts(text, language, incomplete=True, finish_reason="recognition_recovery")
+            self._prev_text, self._prev_lang = text, language
+            warning = "마지막 구간을 인식하지 못해 이전 인식 결과를 저장했습니다. 일부 내용이 누락될 수 있습니다."
+        else:
+            self._discard_preview()
+            if self._force_boundary == "audio_limit":
+                warning = "긴 발화의 인식에 실패했습니다. 해당 구간을 확인해 주세요."
+        if warning:
+            if self._recovery_text or self._force_boundary == "audio_limit":
+                self.subtitle_queue.put_nowait(RuntimeStatus("recovery", "warning", warning))
+            else:
+                self.subtitle_queue.put_nowait(SubtitleEvent("status", text=warning))
+        return True
+
     def _transcribe(self, audio: np.ndarray, silence_rms: float, max_chunk_rms: float):
         if max_chunk_rms < silence_rms * SPEECH_RMS_FACTOR:
-            self._discard_preview()
-            return
+            return self._recognition_failed()
 
         if self._candidate is not None and not self._scan_mode:
             return self._finish_candidate()
@@ -286,11 +309,7 @@ class Transcriber:
                 word_timestamps=self._scan_mode,
             )
         except Exception as e:
-            print(f"[STT] 인식 오류 (이 구간 건너뜀): {e}")
-            if not self._scan_mode:
-                self._discard_preview()
-            self.subtitle_queue.put_nowait(SubtitleEvent("status", text=f"음성인식 실패: {e}"))
-            return False if self._scan_mode else None
+            return self._recognition_failed(f"음성인식 실패: {type(e).__name__}")
         finally:
             duration = time.monotonic() - started
             self._stt_seconds += duration
@@ -301,15 +320,12 @@ class Transcriber:
         full_text     = result.get("text", "").strip()
 
         if not full_text or self._is_hallucination(full_text):
-            if full_text:
-                print(f"[STT] 환각 폐기: {full_text[:40]}")
-            if not self._scan_mode:
-                self._discard_preview()
-            return False if self._scan_mode else None
+            return self._recognition_failed()
 
         if self._scan_mode:
             return self._finish_scan(full_text, detected_lang, result, len(audio))
         self._candidate = (self._join_carry(full_text), detected_lang)
+        self._recovery_text = self._candidate
         return self._finish_candidate()
 
     def _join_carry(self, text):
@@ -325,6 +341,7 @@ class Transcriber:
         Word timestamps locate the actual audio cut. Without trustworthy alignment
         retain everything and retry, rather than losing or repeating words.
         """
+        self._recovery_text = (self._join_carry(text), language)
         words = [word for segment in result.get("segments", [])
                  for word in segment.get("words", []) if word.get("word", "").strip()]
         if self._compact("".join(word["word"] for word in words)) != self._compact(text):
@@ -337,7 +354,8 @@ class Transcriber:
         except (KeyError, TypeError, ValueError):
             words = []
         eligible = []
-        for part in split_sentences(text)[:-1]:
+        sentences = split_sentences(text)
+        for part in sentences[:-1]:
             if is_incomplete(part, language):
                 break
             eligible.append(part)
@@ -372,6 +390,8 @@ class Transcriber:
                                         finish_reason="sentence")
                     self._prev_text, self._prev_lang = self._join_carry(" ".join(eligible)), language
                     self._carry_text = ""
+                    # A later failure must never re-publish the committed prefix.
+                    self._recovery_text = (" ".join(sentences[len(eligible):]), language)
                     # The tail is a new utterance; translations of the prefix
                     # must remain current while the next sentence is collected.
                     self._utterance_id, self._revision = uuid4().hex, 0
@@ -407,8 +427,11 @@ class Transcriber:
                 self._publish_text(text, language, final=False)
             self.subtitle_queue.put_nowait(RuntimeStatus("stt", "waiting", "다음 구절을 잠시 기다리는 중"))
             return False
+        if self._force_boundary == "audio_limit":
+            self.subtitle_queue.put_nowait(RuntimeStatus(
+                "recovery", "warning", "단어 위치를 확인할 수 없어 긴 발화를 60초에서 나누어 저장했습니다."))
         self._publish_parts(text, language,
-                            incomplete=incomplete or self._force_boundary == "shutdown",
+                            incomplete=incomplete or self._force_boundary in ("shutdown", "audio_limit"),
                             finish_reason=self._force_boundary or "sentence")
         self._prev_text, self._prev_lang = text, language
         return True
@@ -418,7 +441,7 @@ class Transcriber:
             self._run()
         except Exception as e:
             message = f"음성인식을 시작하거나 계속할 수 없습니다: {e}"
-            print(f"[STT] {message}")
+            print(f"[STT] 인식 작업 중단: {type(e).__name__}")
             self.subtitle_queue.put_nowait(RuntimeStatus("stt", "error", message))
             self.error_queue.put(message)
 
