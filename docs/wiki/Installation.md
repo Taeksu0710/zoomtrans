@@ -10,15 +10,18 @@
 
 ## 다운로드 앱
 
-[Releases](https://github.com/Taeksu0710/zoomtrans/releases)에서
-`zoomtrans-버전-macos26-arm64.zip`을 다운로드하고 압축을 푼 뒤
-`zoomtrans.app`을 `/Applications`로 옮깁니다. Python과 Xcode는 필요하지 않습니다.
-
-체크섬은 릴리스의 `SHA256SUMS.txt`와 다음 명령의 결과를 비교합니다.
+[ZoomTrans 0.3.0 Preview 1](https://github.com/Taeksu0710/zoomtrans/releases/tag/v0.3.0-preview.1)에서
+[Mac용 ZIP](https://github.com/Taeksu0710/zoomtrans/releases/download/v0.3.0-preview.1/zoomtrans-0.3.0-preview.1-macos26-arm64.zip)과
+[SHA256SUMS.txt](https://github.com/Taeksu0710/zoomtrans/releases/download/v0.3.0-preview.1/SHA256SUMS.txt)를 같은 폴더에 받습니다.
+터미널에서 해당 폴더로 이동한 뒤 다음 명령으로 다운로드를 확인합니다.
 
 ```sh
-shasum -a 256 zoomtrans-0.1.0-preview.1-macos26-arm64.zip
+shasum -a 256 -c SHA256SUMS.txt
 ```
+
+`zoomtrans-0.3.0-preview.1-macos26-arm64.zip: OK`가 표시되면 ZIP을 풀고 `zoomtrans.app`을
+`/Applications`로 옮깁니다. Python과 Xcode는 필요하지 않습니다.
+검사에 실패하면 앱을 실행하지 말고 같은 버전의 두 파일을 다시 받으세요.
 
 ### macOS 첫 실행
 

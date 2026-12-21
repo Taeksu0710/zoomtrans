@@ -93,10 +93,21 @@ Apple Silicon Mac의 Python 3.11 가상환경에 잠금 파일의 의존성을 �
 .build-venv/bin/python -m pip check
 QT_QPA_PLATFORM=offscreen .build-venv/bin/python -B -m unittest discover -s tests -q
 .build-venv/bin/python scripts/build_release.py
-.build-venv/bin/python scripts/verify_release.py --inference
+.build-venv/bin/python scripts/verify_release.py --inference --package
 ```
 
-빌드 결과는 `dist/zoomtrans.app`, 검증 보고서는 `output/release-check/verification.json`에 생성된다. 이번 배포 범위는 GitHub `main`의 소스·테스트·문서 반영과 Mac 앱 교체다. 공개 릴리스 ZIP, 버전 태그, 별도 GitHub Wiki 게시는 포함하지 않는다. Preview 앱은 Developer ID 서명과 공증을 받지 않았다.
+빌드 결과는 `dist/zoomtrans.app`, 검증 보고서는 `output/release-check/verification.json`에 생성된다. Preview 앱에는 ad-hoc 서명만 포함된다. Developer ID 서명과 Apple 공증은 받지 않았다.
+
+### GitHub 배포
+
+- [소스와 테스트](https://github.com/Taeksu0710/zoomtrans/commit/7524f217c2b6ad57f81f31d4222f727ca286158f)를 `main`에 반영하고 Mac 응용 프로그램 폴더에 설치한 빌드를 배포에 사용했다.
+- [0.3.0 Preview 1](https://github.com/Taeksu0710/zoomtrans/releases/tag/v0.3.0-preview.1)은 Apple Silicon과 macOS 26 이상을 대상으로 하는 사전 릴리스다. 합성 음성으로 기본 모델과 12B 모델의 번역 및 회의록 저장을 다시 확인한 뒤 ZIP을 만들었다.
+- [GitHub Wiki](https://github.com/Taeksu0710/zoomtrans/wiki)에 설치, 회의 도구 사용법, 모델 설정, 문제 해결과 개발 안내를 정리했다.
+- 배포 파일은 [`zoomtrans-0.3.0-preview.1-macos26-arm64.zip`](https://github.com/Taeksu0710/zoomtrans/releases/download/v0.3.0-preview.1/zoomtrans-0.3.0-preview.1-macos26-arm64.zip)과 [`SHA256SUMS.txt`](https://github.com/Taeksu0710/zoomtrans/releases/download/v0.3.0-preview.1/SHA256SUMS.txt)다. ZIP 무결성 검사와 SHA-256 대조를 통과했다.
+
+```text
+b6068c4690c18844e251910686d57fd367656b9965f1081249c1f3087026b8bb  zoomtrans-0.3.0-preview.1-macos26-arm64.zip
+```
 
 앱을 되돌릴 때는 회의를 정상 종료한 뒤 백업한 앱을 응용 프로그램 폴더에 복원한다. 사용자 데이터 폴더는 그대로 둔다.
 

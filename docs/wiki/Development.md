@@ -84,11 +84,11 @@ CI는 macOS 26 ARM64에서 단위·Qt 테스트를 실행합니다. 수동 실�
 실제 추론 검증까지 통과한 동일 빌드를 다음과 같이 게시합니다.
 
 ```sh
-git tag v0.1.0-preview.1
-git push origin v0.1.0-preview.1
-gh release create v0.1.0-preview.1 \
-  dist/zoomtrans-0.1.0-preview.1-macos26-arm64.zip dist/SHA256SUMS.txt \
-  --prerelease --title "ZoomTrans 0.1.0 Preview 1" \
+git tag v0.3.0-preview.1
+git push origin v0.3.0-preview.1
+gh release create v0.3.0-preview.1 \
+  dist/zoomtrans-0.3.0-preview.1-macos26-arm64.zip dist/SHA256SUMS.txt \
+  --verify-tag --prerelease --title "ZoomTrans 0.3.0 Preview 1" \
   --notes-file docs/release-notes.md
 ```
 

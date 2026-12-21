@@ -10,7 +10,7 @@ macOS 회의 소리를 영어 원문과 한국어 자막으로 보여주는 로�
 
 ## 다운로드와 설치
 
-[GitHub Releases에서 다운로드](https://github.com/Taeksu0710/zoomtrans/releases)하고 ZIP을 푼 뒤 `zoomtrans.app`을 응용 프로그램 폴더로 옮기세요. Python 설치는 필요하지 않습니다.
+[ZoomTrans 0.3.0 Preview 1](https://github.com/Taeksu0710/zoomtrans/releases/tag/v0.3.0-preview.1)에서 [Mac용 ZIP](https://github.com/Taeksu0710/zoomtrans/releases/download/v0.3.0-preview.1/zoomtrans-0.3.0-preview.1-macos26-arm64.zip)을 받아 압축을 푼 뒤 `zoomtrans.app`을 응용 프로그램 폴더로 옮기세요. Python 설치는 필요하지 않습니다.
 
 1. [설치 안내](docs/installation.md)에 따라 BlackHole 16ch와 Ollama를 설치합니다.
 2. Ollama를 실행하고 터미널에서 `ollama pull gemma4:e4b`로 기본 번역 모델을 받습니다.
@@ -22,8 +22,6 @@ macOS 회의 소리를 영어 원문과 한국어 자막으로 보여주는 로�
 ## 0.3.0 Preview의 회의 도구
 
 [전체 작업 기록과 검증 결과](docs/work-log-0.3.0.md)에서 안정성 개선, 추가 기능, 저장 위치와 검증 범위를 확인할 수 있습니다.
-
-이 문서는 현재 소스 빌드 기준입니다. 이전 릴리스 ZIP에는 아래 기능이 없을 수 있습니다.
 
 ![미니 자막](docs/images/mini-light.png)
 
