@@ -19,6 +19,9 @@ from PySide6.QtTest import QSignalSpy, QTest
 from PySide6.QtWidgets import QApplication, QDialog
 
 from logger import TranscriptLogger
+from meeting_data import Bookmarks, Glossary
+from meeting_dialogs import GlossaryDialog, InterimDialog
+from ui_app import MeetingTray
 from messages import Broadcaster, RuntimeStatus, SubtitleEvent
 from overlay import SettingsDialog, SubtitleOverlay
 from subtitle_model import SubtitleStore
@@ -182,6 +185,122 @@ class QtTests(unittest.TestCase):
         window.history_button.click()
         self.assertEqual(window.size().width(), 700)
         self.assertEqual(window.size().height(), 450)
+
+    def test_mini_hover_tray_and_distinct_geometry(self):
+        panel = self.window()
+        tray = MeetingTray(panel, Path(self.temp.name), panel)
+        tray.mini.trigger()
+        self.pump()
+        self.assertEqual(panel.mode, "mini")
+        self.assertEqual(panel.height(), 120)
+        self.assertTrue(panel.footer.isHidden())
+        panel.resize(604, 135)
+        tray.refresh()
+        tray.transparent.trigger()
+        self.assertTrue(panel.click_through)
+        self.assertTrue(panel.windowFlags() & Qt.WindowType.WindowTransparentForInput)
+        tray.transparent.trigger()
+        self.assertFalse(panel.click_through)
+        tray.visibility.trigger()
+        self.assertTrue(panel.isHidden())
+        tray.visibility.trigger()
+        panel.mini_button.click()
+        self.assertEqual(panel.mode, "compact")
+        panel.toggle_mini()
+        self.assertEqual(panel.width(), 604)
+        panel.subtitle_queue.put(RuntimeStatus("audio_loss", "warning", "누락"))
+        panel._poll()
+        self.assertTrue(panel.warning_label.isVisible())
+
+    def test_pause_is_not_freeze_and_timing_uses_last_five_results(self):
+        panel = self.window()
+        requested = QSignalSpy(panel.pause_requested)
+        panel.pending_count = lambda: 3
+        panel.subtitle_queue.put(RuntimeStatus("input", "ready"))
+        for i in range(1, 7):
+            panel.subtitle_queue.put(replace(original(str(i)), kind="en_ko", translation="완료",
+                                             translated_at=10+i, speech_ended_at=10, translation_model="gemma4:12b"))
+        panel._poll()
+        self.assertIn("4.0초", panel.status_text)
+        self.assertIn("지연", panel.status_text)
+        self.assertIn("12B", panel.status_text)
+        panel.pause_button.click()
+        self.assertEqual(requested.at(0), [True])
+        self.assertFalse(panel.store.frozen)
+        panel.subtitle_queue.put(RuntimeStatus("input", "paused"))
+        panel._poll()
+        panel.pause_action.trigger()
+        self.assertEqual(requested.at(1), [False])
+
+    def test_history_bookmark_filter_and_shutdown_delivery(self):
+        panel = self.window()
+        panel.bookmarks = Bookmarks(Path(self.temp.name) / "demo.txt")
+        event = original("first")
+        panel.subtitle_queue.put(event)
+        panel._poll()
+        panel.star_button.click()
+        self.assertIn("first", panel.bookmarks.items)
+        for i in range(120):
+            panel.subtitle_queue.put(original(str(i)))
+        panel._poll()
+        panel.toggle_history()
+        panel.filter_button.click()
+        self.assertEqual(list(panel._rows), ["first"])
+        with patch("overlay.QInputDialog.getMultiLineText", return_value=("확인", True)):
+            panel._rows["first"].edit_button.click()
+        panel.stop()
+        panel.subtitle_queue.put(replace(event, kind="en_ko", translation="일정 확인"))
+        panel.finish_bookmarks()
+        self.assertEqual(panel.bookmarks.items["first"]["ko"], "일정 확인")
+        self.assertEqual(panel.bookmarks.items["first"]["note"], "확인")
+
+    def test_glossary_project_edit_filter_and_delete(self):
+        glossary = Glossary(Path(self.temp.name) / "dict.json")
+        dialog = GlossaryDialog(glossary)
+        self.widgets.append(dialog)
+        with patch("meeting_dialogs.QInputDialog.getText", return_value=("지원", True)):
+            dialog.new_project()
+        dialog.add_row(False, "Help", "도움")
+        dialog.add_row(False, "Test", "시험")
+        dialog.search.setText("도움")
+        self.assertTrue(dialog.table.isRowHidden(1))
+        dialog.search.clear()
+        dialog.table.selectRow(1)
+        dialog.delete_rows()
+        dialog.save()
+        self.assertEqual(glossary.projects, {"기본": {}, "지원": {"Help": "도움"}})
+
+    def test_interim_snapshot_is_fixed_and_waits_for_translation(self):
+        path = Path(self.temp.name) / "demo.txt"
+        path.write_text("[EN] First")
+        session = types.SimpleNamespace(log_filename=str(path), logger=types.SimpleNamespace(
+            saved_bytes=path.stat().st_size), bookmarks=Bookmarks(path), model="base",
+            broadcast=types.SimpleNamespace(pending_translations=1))
+        dialog = InterimDialog(session)
+        self.widgets.append(dialog)
+        with patch("ollama.Client") as factory:
+            def tokens():
+                yield {"message": {"content": "중간 결과"}, "done": True}
+            factory.return_value.chat.return_value = tokens()
+            dialog.start()
+            worker = dialog.worker
+            dialog.start()
+            self.assertIs(worker, dialog.worker)
+            with path.open("a") as output:
+                output.write(" Later")
+            factory.assert_not_called()
+            session.broadcast.pending_translations = 0
+            worker.join(2)
+            self.pump()
+            self.assertEqual(dialog.browser.toPlainText(), "중간 결과")
+            self.assertEqual(factory.return_value.chat.call_args.kwargs["messages"][1]["content"], "[EN] First")
+            self.assertTrue(dialog.copy.isEnabled())
+            self.assertFalse(path.with_name("demo_summary.txt").exists())
+            session.broadcast.pending_translations = 1
+            dialog.start()
+            dialog.stop()
+            dialog.worker.join(2)
+            self.assertFalse(dialog.worker.is_alive())
 
     def test_latest_translation_is_inside_compact_viewport(self):
         window = self.window()

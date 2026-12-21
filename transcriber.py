@@ -64,6 +64,7 @@ class Transcriber:
     def __init__(self, model_size: str, audio_queue: queue.Queue,
                  text_queue: queue.Queue, subtitle_queue, error_queue=None, performance=None):
         self.performance = performance
+        self.glossary = None
         self.audio_queue    = audio_queue
         self.text_queue     = text_queue
         self.subtitle_queue = subtitle_queue
@@ -92,6 +93,8 @@ class Transcriber:
                 chunk = self.audio_queue.get(timeout=0.3)
                 self._calibration_chunks.append(chunk)
                 samples = chunk.samples if isinstance(chunk, AudioChunk) else chunk
+                if not len(samples):
+                    continue
                 rms_values.append(float(np.sqrt(np.mean(samples ** 2))))
             except queue.Empty:
                 continue
@@ -154,6 +157,7 @@ class Transcriber:
         silence_rms = self._calibrate_silence_threshold()
         self.subtitle_queue.put_nowait(RuntimeStatus("stt", "ready"))
         pending = deque(self._calibration_chunks)
+        epoch = 0
         self._calibration_chunks.clear()
         buffer = np.array([], dtype=np.float32)
         silence_samples = 0
@@ -166,7 +170,7 @@ class Transcriber:
             self._force_boundary = "" if self._scan_mode else reason
             self._audio_seconds = len(buffer) / SAMPLE_RATE
             complete = True
-            if len(buffer) >= MIN_BUFFER_SAMPLES or (reason == "shutdown" and len(buffer)):
+            if len(buffer) >= MIN_BUFFER_SAMPLES or (reason in ("shutdown", "pause") and len(buffer)):
                 complete = self._transcribe(buffer, silence_rms, max_chunk_rms)
             if self._retain_from is not None:
                 buffer = buffer[self._retain_from:]
@@ -203,6 +207,10 @@ class Transcriber:
                 # Missing capture data is not acoustic silence.
                 continue
 
+            if isinstance(chunk, AudioChunk) and chunk.epoch != epoch:
+                finalize("pause")
+                self._prev_text = ""
+                epoch = chunk.epoch
             captured_at = chunk.captured_at if isinstance(chunk, AudioChunk) else 0.0
             chunk = chunk.samples if isinstance(chunk, AudioChunk) else chunk
             if not len(chunk):
@@ -211,7 +219,7 @@ class Transcriber:
             # same boundaries used for normal 100ms capture callbacks.
             limit = min(CHUNK_SAMPLES, RECOVERY_SAMPLES - len(buffer))
             if len(chunk) > limit:
-                pending.appendleft(AudioChunk(chunk[limit:], captured_at))
+                pending.appendleft(AudioChunk(chunk[limit:], captured_at, epoch))
                 if captured_at:
                     captured_at -= (len(chunk) - limit) / SAMPLE_RATE
                 chunk = chunk[:limit]
@@ -284,6 +292,13 @@ class Transcriber:
                 self.subtitle_queue.put_nowait(SubtitleEvent("status", text=warning))
         return True
 
+    def _prompt(self, samples):
+        if samples < PROMPT_MIN_SAMPLES:
+            return None
+        previous = self._prev_text[-200:] if self._prev_lang == "en" else ""
+        terms = self.glossary.hint() if self.glossary else ""
+        return "\n".join(filter(None, [terms, previous])) or None
+
     def _transcribe(self, audio: np.ndarray, silence_rms: float, max_chunk_rms: float):
         if max_chunk_rms < silence_rms * SPEECH_RMS_FACTOR:
             return self._recognition_failed()
@@ -292,8 +307,7 @@ class Transcriber:
             return self._finish_candidate()
 
         audio = self._normalize(audio)
-        use_prompt     = self._prev_text and self._prev_lang == "en" and len(audio) >= PROMPT_MIN_SAMPLES
-        initial_prompt = self._prev_text[-200:] if use_prompt else None
+        initial_prompt = self._prompt(len(audio))
 
         started = time.monotonic()
         try:
@@ -431,7 +445,7 @@ class Transcriber:
             self.subtitle_queue.put_nowait(RuntimeStatus(
                 "recovery", "warning", "단어 위치를 확인할 수 없어 긴 발화를 60초에서 나누어 저장했습니다."))
         self._publish_parts(text, language,
-                            incomplete=incomplete or self._force_boundary in ("shutdown", "audio_limit"),
+                            incomplete=incomplete or self._force_boundary in ("shutdown", "audio_limit", "pause"),
                             finish_reason=self._force_boundary or "sentence")
         self._prev_text, self._prev_lang = text, language
         return True

@@ -4,7 +4,9 @@ Mac에서 재생되는 회의·강의 소리를 영어 원문과 한국어 자�
 
 ![ZoomTrans 자막 화면](https://raw.githubusercontent.com/Taeksu0710/zoomtrans/main/docs/images/compact-light.png)
 
-**현재 공개 버전: 0.1.0-preview.1 · Apple Silicon · macOS 26 이상**
+**소스 빌드 0.3.0-preview.1 · Apple Silicon · macOS 26 이상**
+
+미니 자막과 일시정지, 용어 사전, 북마크, 중간 요약은 0.3.0 Preview 기준입니다. 공개 ZIP의 버전은 릴리스 페이지에서 확인하세요.
 
 [앱 다운로드](https://github.com/Taeksu0710/zoomtrans/releases) · [소스 코드](https://github.com/Taeksu0710/zoomtrans) · [버그 제보](https://github.com/Taeksu0710/zoomtrans/issues)
 

@@ -40,17 +40,21 @@ class AudioCapture:
         self._status_sink = status_sink
         self._performance = performance
         self._dropped_samples = 0
+        self._paused = False
+        self._epoch = 0
         self._stream = None
         self._stop_event = threading.Event()
 
     def _callback(self, indata, frames, time, status):
+        if self._paused:
+            return
         if status:
             print(f"[오디오] {status}")
         audio_chunk = indata[:, 0].copy().astype(np.float32)
         if self._status_sink is not None:
             level = float(np.sqrt(np.mean(audio_chunk ** 2)))
             self._status_sink.put_nowait(RuntimeStatus("input", "level", level=level))
-        captured = AudioChunk(audio_chunk, monotonic())
+        captured = AudioChunk(audio_chunk, monotonic(), self._epoch)
         try:
             self.audio_queue.put_nowait(captured)
         except queue.Full:
@@ -61,7 +65,7 @@ class AudioCapture:
                 # The STT worker already drained the queue.
                 dropped = None
             self.audio_queue.put_nowait(captured)
-            if dropped is not None:
+            if dropped is not None and len(dropped.samples):
                 self._dropped_samples += len(dropped.samples)
                 if self._status_sink is not None:
                     self._status_sink.put_nowait(RuntimeStatus(
@@ -90,12 +94,35 @@ class AudioCapture:
             self._status_sink.put_nowait(RuntimeStatus("input", "ready"))
         print(f"[오디오] 캡처 시작 ({self._stream.device})")
 
+    def set_paused(self, paused, closing):
+        if paused == self._paused:
+            return
+        if paused:
+            self._paused = True
+            self._stream.stop()
+            self._epoch += 1
+            # Drain the previous segment even if the user never resumes. Epochs
+            # also separate audio when queue overflow evicts this empty marker.
+            marker = AudioChunk(np.empty(0, dtype=np.float32), epoch=self._epoch)
+            while not closing.is_set():
+                try:
+                    self.audio_queue.put(marker, timeout=.1)
+                    break
+                except queue.Full:
+                    continue
+        else:
+            self._paused = False
+            self._stream.start()
+        if self._status_sink is not None:
+            self._status_sink.put_nowait(RuntimeStatus("input", "paused" if paused else "ready"))
+
     def stop(self):
         stream, self._stream = self._stream, None
         try:
             if stream is not None:
                 try:
-                    stream.stop()
+                    if not self._paused:
+                        stream.stop()
                 finally:
                     stream.close()
         finally:
@@ -327,6 +354,10 @@ class SystemAudioCapture:
         )
         self._monitor_thread.start()
         print("[시스템오디오] 시스템 오디오 캡처 시작 (에어팟·스피커 모두 지원)")
+
+    def set_paused(self, paused, closing):
+        # Keep the selected system output and its monitor intact.
+        self._capture.set_paused(paused, closing)
 
     def _monitor_output(self):
         import time

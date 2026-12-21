@@ -17,6 +17,8 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
 from messages import RuntimeStatus, SubtitleEvent
+from meeting_data import Bookmarks, Glossary
+from meeting_dialogs import GlossaryDialog
 from overlay import SubtitleOverlay
 from ui_settings import PresentationSettings
 
@@ -45,6 +47,7 @@ class Preview(unittest.TestCase):
                 Path(d) / "absent.json",
             )
             window = SubtitleOverlay(queue.Queue(), preferences)
+            window.bookmarks = Bookmarks(Path(d) / "demo.txt")
             window.show()
             for component in ("input", "stt", "translator", "logger"):
                 window.subtitle_queue.put(RuntimeStatus(component, "ready"))
@@ -58,6 +61,7 @@ class Preview(unittest.TestCase):
                 "en_ko", "current", 1,
                 "We should review the schedule before Friday.",
                 "금요일 전에 일정을 검토하면 좋겠습니다.",
+                translation_model="gemma4:e4b", speech_ended_at=1, translated_at=2.8,
             )
             window.subtitle_queue.put(first)
             window.subtitle_queue.put(current)
@@ -70,6 +74,17 @@ class Preview(unittest.TestCase):
                 self.assertTrue(window.grab().save(str(output / name)))
 
             save("compact-light.png")
+            window.toggle_mini()
+            window.header.hide()
+            save("mini-light.png")
+            window.toggle_mini()
+            glossary = Glossary(Path(d) / "demo.json")
+            glossary.save({"서비스 개발": {"Production": "운영 환경", "Deployment": "배포", "Sprint": "스프린트"}}, "서비스 개발")
+            editor = GlossaryDialog(glossary)
+            editor.show()
+            QTest.qWait(30)
+            self.assertTrue(editor.grab().save(str(output / "glossary-light.png")))
+            editor.close()
             window.subtitle_queue.put(RuntimeStatus("translator", "busy_complex", "대기 2문장"))
             window._poll()
             save("complex-translating-light.png")
@@ -91,6 +106,7 @@ class Preview(unittest.TestCase):
                 )
                 window.subtitle_queue.put(item)
             window._poll()
+            window.toggle_bookmark("history-1")
             save("history-light.png")
             window.toggle_history()
             # Restore the two representative rows for direct theme comparison.
@@ -114,6 +130,11 @@ class Preview(unittest.TestCase):
             palette.setColor(QPalette.ColorRole.ButtonText, QColor("#edf0f5"))
             app.setPalette(palette)
             save("compact-dark.png")
+            window.toggle_mini()
+            window.header.hide()
+            save("mini-dark.png")
+            window.toggle_history()
+            save("history-dark.png")
             window.stop()
             window.deleteLater()
             app.processEvents()

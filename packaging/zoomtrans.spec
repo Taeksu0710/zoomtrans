@@ -30,10 +30,10 @@ exe = EXE(pyz, a.scripts, [], exclude_binaries=True, name="zoomtrans",
           target_arch="arm64", codesign_identity=None)
 coll = COLLECT(exe, a.binaries, a.datas, strip=False, upx=False, name="zoomtrans")
 app = BUNDLE(coll, name="zoomtrans.app", icon=str(root / "assets/zoomtrans.icns"),
-             bundle_identifier="com.zoomtrans.app", version="0.1.0",
+             bundle_identifier="com.zoomtrans.app", version="0.3.0",
              info_plist={"CFBundleDisplayName": "ZoomTrans",
-                         "CFBundleShortVersionString": "0.1.0",
-                         "CFBundleVersion": "1",
+                         "CFBundleShortVersionString": "0.3.0",
+                         "CFBundleVersion": "3",
                          "LSMinimumSystemVersion": "26.0",
                          "NSHighResolutionCapable": True,
                          "NSMicrophoneUsageDescription": "회의 오디오 입력을 자막으로 변환합니다."})

@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.3.0-preview.1
+
+[전체 작업 기록 및 검증 결과](docs/work-log-0.3.0.md)
+
+- Added mini subtitles, a macOS status menu, click-through, true input pause and resume, and recent latency and model indicators.
+- Kept completed subtitles visible during translation and separated pause boundaries in both recognition modes.
+- Added project dictionaries with CSV exchange, bookmarked utterances with private notes, and on-demand summaries that yield to live translation.
+- Preserved existing transcript and display settings. Bookmarks and dictionaries use separate local JSON files.
+
 ## 0.1.0-preview.1
 
 First public preview for Apple Silicon Macs running macOS 26 or newer.

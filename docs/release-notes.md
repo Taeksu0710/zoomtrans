@@ -1,4 +1,9 @@
-First public Preview of ZoomTrans, a local English-to-Korean meeting subtitle app.
+ZoomTrans 0.3.0 Preview 1 for local English-to-Korean meeting subtitles.
+
+This preview adds a mini overlay, a Mac menu bar icon, audio pause and resume,
+translation timing, project glossaries, bookmarked utterances with private
+notes, and on-demand interim summaries. Finish your meeting before replacing
+the app. Existing transcripts and settings are preserved.
 
 **Requires Apple Silicon and macOS 26 or later. Intel is not supported.**
 

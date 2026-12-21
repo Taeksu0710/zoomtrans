@@ -1,6 +1,7 @@
 """UI-independent subtitle state, including a frozen presentation snapshot."""
 
 import time
+from collections import deque
 from messages import MAX_HISTORY, RuntimeStatus
 
 
@@ -9,6 +10,9 @@ class SubtitleStore:
         self.pairs = []
         self._trimmed = False
         self._snapshot = None
+        self._last_done = self._frozen_done = None
+        self.latencies = deque(maxlen=5)
+        self.last_model = ""
         self._unseen_count = 0
         self.runtime = {}
         self.input_level = 0.0
@@ -28,13 +32,28 @@ class SubtitleStore:
     def visible_pairs(self):
         return self._snapshot if self.frozen else self.pairs
 
+    def live_pairs(self, mini=False):
+        pairs = self.visible_pairs
+        if not pairs:
+            return []
+        latest = pairs[-1]
+        completed = [p for p in pairs if p["state"] == "done" and p["ko"]]
+        if latest["state"] == "done":
+            return completed[-1:] if mini else completed[-2:]
+        previous = self._frozen_done if self.frozen else self._last_done
+        if previous and previous["id"] != latest["id"]:
+            return [previous, latest]
+        return [latest]
+
     def freeze(self, enabled):
         if enabled and not self.frozen:
             for pair in self.pairs:
                 pair["unseen"] = False
             self._snapshot = [dict(pair) for pair in self.pairs]
+            self._frozen_done = self._last_done
         elif not enabled:
             self._snapshot = None
+            self._frozen_done = None
             self._unseen_count = 0
 
     def apply(self, event):
@@ -52,6 +71,10 @@ class SubtitleStore:
             self.warning = event.text
             self.warning_until = time.monotonic() + 8
             return False
+        if event.kind == "en_ko":
+            self.last_model = event.translation_model
+            if event.translated_at and event.speech_ended_at:
+                self.latencies.append(max(0, event.translated_at - event.speech_ended_at))
         pair = next((p for p in self.pairs if p["id"] == event.utterance_id), None)
         if pair and event.revision < pair["revision"]:
             return False
@@ -99,6 +122,8 @@ class SubtitleStore:
                 pair["error"] = event.error
             else:
                 pair["ko"] = ""
+        if pair["state"] == "done":
+            self._last_done = dict(next(p for p in reversed(self.pairs) if p["state"] == "done"))
         return True
 
     def active_input_level(self, now=None):

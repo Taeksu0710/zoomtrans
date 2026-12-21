@@ -12,6 +12,7 @@ class TranscriptLogger:
         self._stop_event = threading.Event()
         self._thread     = None
         self._file       = None
+        self.saved_bytes = 0
         self.error_queue = error_queue if error_queue is not None else queue.Queue()
 
     def _run(self):
@@ -44,6 +45,8 @@ class TranscriptLogger:
                 elif msg.kind == "native":
                     f.write(f"[{now}] [KO] {reference} {msg.text}\n\n")
                 f.flush()
+                # Immutable byte boundary for summaries requested during capture.
+                self.saved_bytes = f.buffer.tell()
 
         print(f"[로그] 저장 완료: {self.filepath}")
 

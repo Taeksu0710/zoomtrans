@@ -2,7 +2,7 @@
 from pathlib import Path
 import sys
 
-VERSION = "0.1.0-preview.1"
+VERSION = "0.3.0-preview.1"
 
 
 def bundled():

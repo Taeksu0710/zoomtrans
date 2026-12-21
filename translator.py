@@ -49,6 +49,7 @@ class Translator:
     def __init__(self, model: str, text_queue: queue.Queue, subtitle_queue: queue.Queue,
                  performance=None, complex_model=None, complex_enabled=None):
         self.performance = performance
+        self.glossary = None
         self.complex_model = (complex_model.strip() if complex_model else None)
         if self.complex_model and self.complex_model.lower() == "none":
             self.complex_model = None
@@ -136,6 +137,7 @@ class Translator:
             if isinstance(exc, ollama.ResponseError) and exc.status_code == 404:
                 self._unavailable_models.add(selected)
             self._last_model, self._last_fallback = self.model, True
+            self._status("busy", f"대기 {self.text_queue.qsize()}문장")
             self._warn_fallback()
             record(self.performance, "model_fallback", utterance_id=event.utterance_id,
                    selected_model=selected, actual_model=self.model,
@@ -165,16 +167,22 @@ class Translator:
             "status", text="긴 문장용 모델을 사용할 수 없어 기본 모델로 번역합니다."))
 
     def _generate(self, event: SubtitleEvent, model: str) -> str:
-        prompt = json.dumps({
+        payload = {
             "previous_dialogue": list(self._context),
             "current": {"original": event.text, "incomplete": event.incomplete,
                         "boundary": event.finish_reason},
-        }, ensure_ascii=False)
+        }
+        system = SYSTEM_PROMPT
+        terms = self.glossary.matches(event.text) if self.glossary else {}
+        if terms:
+            payload["glossary"] = terms
+            system += " glossary는 원문과 지정 번역의 쌍입니다. 일치한 표현에 지정 번역을 우선 사용하세요."
+        prompt = json.dumps(payload, ensure_ascii=False)
         for budget in (512, 1024):
             started = time.monotonic()
             stream = self._chat(
                 model=model,
-                messages=[{"role": "system", "content": SYSTEM_PROMPT},
+                messages=[{"role": "system", "content": system},
                           {"role": "user", "content": prompt}],
                 stream=True, keep_alive=OLLAMA_KEEP_ALIVE,
                 options={**OLLAMA_OPTIONS, "num_predict": budget},
@@ -232,7 +240,7 @@ class Translator:
         return check(event) if check else True
 
     def _status(self, state, detail=""):
-        self.subtitle_queue.put_nowait(RuntimeStatus("translator", state, detail))
+        self.subtitle_queue.put_nowait(RuntimeStatus("translator", state, detail, model=self._last_model))
 
     def _warmup(self):
         """Prepare each configured model once, without pulling missing models."""
@@ -306,6 +314,7 @@ class Translator:
                         self._status("ready")
                         self.subtitle_queue.put_nowait(replace(
                             event, kind="en_ko", translation=korean,
+                            translated_at=time.monotonic(),
                             translation_model=self._last_model, translation_fallback=self._last_fallback,
                         ))
                     elif self._is_current(event):

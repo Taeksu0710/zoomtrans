@@ -27,6 +27,7 @@ class SubtitleEvent:
     audio_seconds: float = 0.0
     translation_model: str = ""
     translation_fallback: bool = False
+    translated_at: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -35,6 +36,7 @@ class AudioChunk:
 
     samples: object
     captured_at: float = 0.0
+    epoch: int = 0
 
 
 @dataclass(frozen=True)
@@ -45,6 +47,7 @@ class RuntimeStatus:
     state: str
     detail: str = ""
     level: float = 0.0
+    model: str = ""
 
 
 class Broadcaster:

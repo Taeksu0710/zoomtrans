@@ -7,7 +7,7 @@ import time
 from PySide6.QtCore import QRect, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import QAction, QColor, QFont, QKeySequence, QPainter, QPen, QShortcut
 from PySide6.QtWidgets import (
-    QApplication, QCheckBox, QDialog, QHBoxLayout, QLabel, QMenuBar,
+    QApplication, QCheckBox, QDialog, QHBoxLayout, QLabel, QMenuBar, QMenu, QInputDialog,
     QLayout, QScrollArea, QSizeGrip, QSizePolicy, QSlider, QVBoxLayout, QWidget,
 )
 
@@ -57,6 +57,9 @@ class DragHeader(QWidget):
 
 
 class SubtitleRow(QWidget):
+    mark = Signal(str)
+    edit = Signal(str)
+
     def __init__(self):
         super().__init__()
         # Minimum would use the label's narrow initial sizeHint as its minimum
@@ -66,18 +69,37 @@ class SubtitleRow(QWidget):
         layout.setContentsMargins(0, 0, 0, 8)
         layout.setSpacing(5)
         self.timestamp = label(secondary=True)
+        self.meta = QWidget()
+        metadata = QHBoxLayout(self.meta)
+        metadata.setContentsMargins(0, 0, 0, 0)
+        metadata.addWidget(self.timestamp)
+        metadata.addStretch()
+        self.edit_button = button("메모", lambda: self.edit.emit(self.identity))
+        self.mark_button = button("☆", lambda: self.mark.emit(self.identity))
+        self.mark_button.setToolTip("중요 발화로 저장 또는 해제")
+        metadata.addWidget(self.edit_button)
+        metadata.addWidget(self.mark_button)
+        layout.addWidget(self.meta)
         self.original = label(secondary=True)
         self.translation = label()
         self.error = label()
-        for widget in (self.timestamp, self.original, self.translation, self.error):
+        self.note = label(secondary=True)
+        for widget in (self.original, self.translation, self.error, self.note):
             widget.setTextFormat(Qt.TextFormat.PlainText)
             widget.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
             widget.setMinimumWidth(0)
             layout.addWidget(widget)
 
-    def update_pair(self, pair, preferences, history, previous=False):
+    def update_pair(self, pair, preferences, history, previous=False, bookmark=None):
         c = theme_colors()
-        self.timestamp.setVisible(history)
+        self.identity = pair["id"]
+        self.meta.setVisible(history)
+        self.edit_button.setVisible(bool(bookmark))
+        self.mark_button.setEnabled(pair["final"])
+        self.mark_button.setText("★" if bookmark else "☆")
+        note = bookmark["note"] if bookmark else ""
+        self.note.setText("메모 · " + note)
+        self.note.setVisible(history and bool(note))
         self.timestamp.setText(pair["timestamp"].strftime("%H:%M:%S"))
         self.timestamp.setFont(QFont("Apple SD Gothic Neo", 10))
         self.original.setVisible(bool(pair["en"]) and preferences.show_original and not previous)
@@ -108,6 +130,7 @@ class SubtitleRow(QWidget):
 class SettingsDialog(QDialog):
     changed = Signal()
     complex_changed = Signal(bool)
+    glossary_requested = Signal()
 
     def __init__(self, preferences, parent=None, complex_enabled=False, complex_model="gemma4:12b"):
         super().__init__(parent)
@@ -153,6 +176,7 @@ class SettingsDialog(QDialog):
             "이 옵션은 이번 실행에만 적용되고 다음 실행에는 꺼집니다.", True)
         description.setWordWrap(True)
         layout.addWidget(description)
+        layout.addWidget(button("프로젝트 용어 사전…", lambda: self.glossary_requested.emit()))
         layout.addWidget(button("완료", self.accept, primary=True))
         self.font_slider.valueChanged.connect(lambda value: self._change("font_size", value))
         self.opacity_slider.valueChanged.connect(lambda value: self._change("opacity", value))
@@ -174,6 +198,10 @@ class SettingsDialog(QDialog):
 class SubtitleOverlay(QWidget):
     shutdown_requested = Signal()
     complex_changed = Signal(bool)
+    pause_requested = Signal(bool)
+    summary_requested = Signal()
+    bookmark_requested = Signal()
+    glossary_requested = Signal()
 
     def __init__(self, subtitle_queue, preferences=None, performance=None):
         super().__init__()
@@ -182,6 +210,14 @@ class SubtitleOverlay(QWidget):
         self.preferences = preferences if preferences is not None else PresentationSettings()
         self.store = SubtitleStore()
         self.mode = "compact"
+        self._previous_mode = "compact"
+        self.paused = False
+        self._pause_pending = False
+        self.pending_count = lambda: 0
+        self.status_text = ""
+        self.click_through = False
+        self.bookmarks = None
+        self.bookmark_requested.connect(self.toggle_bookmark)
         self._follow_live = True
         self._rendering = False
         self._closing = False
@@ -225,6 +261,7 @@ class SubtitleOverlay(QWidget):
         header.setContentsMargins(0, 0, 0, 0)
         header.setSpacing(8)
         title = label("ZoomTrans")
+        self.title_label = title
         title.setFont(QFont("Apple SD Gothic Neo", 12, QFont.Weight.DemiBold))
         title.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
         header.addWidget(title)
@@ -237,6 +274,14 @@ class SubtitleOverlay(QWidget):
         self.input_label.setFont(QFont("Apple SD Gothic Neo", 10))
         header.addWidget(self.input_label)
         header.addStretch()
+        self.filter_button = button("★ 중요")
+        self.filter_button.setCheckable(True)
+        self.filter_button.toggled.connect(self._render)
+        self.filter_button.hide()
+        header.addWidget(self.filter_button)
+        self.mini_button = button("미니", self.toggle_mini)
+        self.mini_button.setToolTip("미니 자막 전환 · ⌘⇧M")
+        header.addWidget(self.mini_button)
         self.history_button = button("기록", self.toggle_history)
         self.history_button.setCheckable(True)
         self.history_button.setToolTip("기록 펼치기 · ⌘⇧H")
@@ -244,6 +289,12 @@ class SubtitleOverlay(QWidget):
         self.settings_button = button("설정", self.open_settings)
         self.settings_button.setToolTip("자막 설정 · ⌘,")
         header.addWidget(self.settings_button)
+        self.more = button("•••")
+        self.more.setAccessibleName("회의 도구")
+        self.more.setToolTip("회의 도구 · 일시정지, 중요 발화, 중간 요약, 용어 사전")
+        self.tools_menu = QMenu(self.more)
+        self.more.setMenu(self.tools_menu)
+        header.addWidget(self.more)
         self.end_button = button("종료", self.request_shutdown)
         self.end_button.setToolTip("남은 발화와 회의록을 저장하고 종료 · ⌘Q")
         header.addWidget(self.end_button)
@@ -272,11 +323,14 @@ class SubtitleOverlay(QWidget):
         self.scroll.verticalScrollBar().valueChanged.connect(self._scrolled)
         self.scroll.verticalScrollBar().rangeChanged.connect(self._range_changed)
         layout.addWidget(self.scroll, 1)
-        footer = QHBoxLayout()
+        self.footer = QWidget()
+        footer = QHBoxLayout(self.footer)
+        footer.setContentsMargins(0, 0, 0, 0)
         footer.setSpacing(8)
         self.state_label = label("모델 준비 중…", True)
         self.state_label.setFont(QFont("Apple SD Gothic Neo", 10))
         self.state_label.setWordWrap(False)
+        self.state_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         footer.addWidget(self.state_label, 1)
         self.unseen_label = label(secondary=True)
         self.unseen_label.setFont(QFont("Apple SD Gothic Neo", 10))
@@ -284,6 +338,13 @@ class SubtitleOverlay(QWidget):
         self.latest_button = button("최신으로", self.go_latest, primary=True)
         self.latest_button.hide()
         footer.addWidget(self.latest_button)
+        self.star_button = button("☆", lambda: self.bookmark_requested.emit())
+        self.star_button.setToolTip("중요 발화 저장 · ⌘⇧B")
+        footer.addWidget(self.star_button)
+        self.pause_button = button("일시정지", self.toggle_pause)
+        self.pause_button.setEnabled(False)
+        self.pause_button.setToolTip("새 오디오 입력 중단 또는 재개 · ⌘⇧P")
+        footer.addWidget(self.pause_button)
         self.freeze_button = button("화면 고정")
         self.freeze_button.setCheckable(True)
         self.freeze_button.toggled.connect(self.freeze_view)
@@ -292,7 +353,7 @@ class SubtitleOverlay(QWidget):
         self.elapsed_label = label("00:00", True)
         self.elapsed_label.setFont(QFont("Apple SD Gothic Neo", 10))
         footer.addWidget(self.elapsed_label)
-        layout.addLayout(footer)
+        layout.addWidget(self.footer)
         self.grip = QSizeGrip(self)
         self.grip.setFixedSize(12, 12)
 
@@ -301,12 +362,21 @@ class SubtitleOverlay(QWidget):
         for sequence, callback in (
             ("Ctrl+Shift+F", self.freeze_button.click),
             ("Ctrl+Shift+H", self.toggle_history),
+            ("Ctrl+Shift+M", self.toggle_mini),
+            ("Ctrl+Shift+P", self.toggle_pause),
+            ("Ctrl+Shift+B", self.bookmark_requested.emit),
+            ("Ctrl+Shift+S", self.summary_requested.emit),
         ):
             shortcut = QShortcut(QKeySequence(sequence), self)
             shortcut.activated.connect(callback)
             self.shortcuts.append(shortcut)
         # Give the macOS application menu the same shutdown path as the panel.
         self.menu_bar = QMenuBar(self)
+        self.pause_action = self.tools_menu.addAction("일시정지", self.toggle_pause)
+        self.tools_menu.addAction("중요 발화 저장·해제", lambda: self.bookmark_requested.emit())
+        self.tools_menu.addAction("중간 요약…", lambda: self.summary_requested.emit())
+        self.tools_menu.addAction("용어 사전…", lambda: self.glossary_requested.emit())
+        self.tools_menu.addAction("화면 고정 전환", self.freeze_button.click)
         menu = self.menu_bar.addMenu("ZoomTrans")
         self.preferences_action = QAction("자막 설정…", self)
         self.preferences_action.setMenuRole(QAction.MenuRole.PreferencesRole)
@@ -346,11 +416,14 @@ class SubtitleOverlay(QWidget):
         painter.setPen(QPen(QColor(colors["line"]), 1))
         painter.drawRoundedRect(QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5), 14, 14)
         painter.setPen(QPen(QColor(colors["line"]), 1))
-        painter.drawLine(20, self.header.geometry().bottom() + 4, self.width() - 20,
-                         self.header.geometry().bottom() + 4)
+        if self.header.isVisible():
+            painter.drawLine(20, self.header.geometry().bottom() + 4, self.width() - 20,
+                             self.header.geometry().bottom() + 4)
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
+        self.input_label.setVisible(self.width() >= (590 if self.mode == "history" else 520))
+        self.title_label.setVisible(self.width() >= 540 or self.mode != "history")
         self.grip.move(self.width() - 16, self.height() - 16)
         self.update()
 
@@ -426,6 +499,60 @@ class SubtitleOverlay(QWidget):
             bar.setValue(maximum)
             bar.blockSignals(False)
 
+    def _display_pairs(self):
+        if self.mode != "history":
+            return self.store.live_pairs(self.mode == "mini")
+        if self.filter_button.isChecked() and self.bookmarks:
+            return sorted(self.bookmarks.items.values(), key=lambda p: p["timestamp"])
+        return self.store.visible_pairs
+
+    def _selected_pair(self, identity=None):
+        pairs = self._display_pairs()
+        return next((p for p in reversed(pairs) if p["final"] and
+                     (identity is None or p["id"] == identity)), None)
+
+    def toggle_bookmark(self, identity=None):
+        pair = self._selected_pair(identity)
+        if not self.bookmarks or not pair:
+            self.store.apply(SubtitleEvent("status", text="저장할 확정 발화가 없습니다."))
+            return
+        key = pair["id"]
+        try:
+            if key in self.bookmarks.items:
+                self.bookmarks.remove(key)
+            else:
+                live = next((p for p in self.store.pairs if p["id"] == key), pair)
+                self.bookmarks.save(live)
+            self._render()
+        except OSError:
+            self._bookmark_error()
+
+    def edit_note(self, identity):
+        item = self.bookmarks.items.get(identity)
+        if item:
+            text, ok = QInputDialog.getMultiLineText(self, "중요 발화", "개인 메모", item["note"])
+            if ok and identity in self.bookmarks.items:
+                try:
+                    self.bookmarks.save(self.bookmarks.items[identity], text.strip())
+                    self._render()
+                except OSError:
+                    self._bookmark_error()
+
+    def _bookmark_error(self):
+        self.store.apply(SubtitleEvent("status", text="중요 발화를 저장하지 못했습니다. 저장 공간을 확인하세요."))
+        self._refresh_status()
+
+    def finish_bookmarks(self):
+        # Translations can arrive after the overlay timer stops during drain.
+        if self.bookmarks and self.bookmarks.items:
+            while True:
+                try:
+                    item = self.subtitle_queue.get_nowait()
+                except queue.Empty:
+                    break
+                if isinstance(item, SubtitleEvent):
+                    self.bookmarks.receive(item)
+
     def _render(self):
         if not hasattr(self, "content_layout"):
             return
@@ -434,9 +561,11 @@ class SubtitleOverlay(QWidget):
         position = bar.value()
         anchor = next(((key, position - row.y()) for key, row in self._rows.items()
                        if row.y() <= position < row.y() + row.height()), None)
-        pairs = self.store.visible_pairs
-        if self.mode == "compact":
-            pairs = pairs[-2:]
+        pairs = self._display_pairs()
+        marked = self.bookmarks.items if self.bookmarks else {}
+        selected = self._selected_pair()
+        self.star_button.setEnabled(bool(selected and self.bookmarks))
+        self.star_button.setText("★" if selected and selected["id"] in marked else "☆")
         keys = [p["id"] for p in pairs] or ["__empty__"]
         if list(self._rows) != keys:
             while self.content_layout.count():
@@ -445,14 +574,35 @@ class SubtitleOverlay(QWidget):
                     item.widget().deleteLater()
             self._rows = {}
             for key in keys:
-                row = label("대화가 시작되면 여기에 자막이 표시됩니다.", True) if key == "__empty__" else SubtitleRow()
+                if key == "__empty__":
+                    row = label("", True)
+                else:
+                    row = SubtitleRow()
+                    row.mark.connect(self.toggle_bookmark)
+                    row.edit.connect(self.edit_note)
                 self._rows[key] = row
                 self.content_layout.addWidget(row)
+        if not pairs:
+            filtered = self.mode == "history" and self.filter_button.isChecked()
+            self._rows["__empty__"].setText("별표를 눌러 중요 발화를 저장하세요." if filtered else
+                                            "대화가 시작되면 여기에 자막이 표시됩니다.")
         for i, pair in enumerate(pairs):
-            self._rows[pair["id"]].update_pair(
+            row = self._rows[pair["id"]]
+            row.update_pair(
                 pair, self.preferences, self.mode == "history",
-                previous=self.mode == "compact" and i < len(pairs) - 1,
+                previous=self.mode != "history" and i < len(pairs) - 1,
+                bookmark=marked.get(pair["id"]),
             )
+            if self.mode != "history" and i and pair["state"] == "pending" and not pair["ko"]:
+                row.translation.hide()
+                # Preserve room for the completed translation during long previews.
+                current = row.original
+                current.setToolTip(current.text())
+                current.setText(current.fontMetrics().elidedText(
+                    current.text().replace("\n", " "), Qt.TextElideMode.ElideLeft,
+                    max(80, self.scroll.viewport().width() - 28)))
+            else:
+                row.original.setToolTip("")
         self.content_layout.activate()
 
         def restore_scroll():
@@ -502,6 +652,44 @@ class SubtitleOverlay(QWidget):
             state += " · 기록 중"
         if logger and logger.state == "error":
             state = "회의록 저장 오류"
+        self.pause_button.setEnabled(bool(input_status and input_status.state in ("ready", "paused"))
+                                     and not self._pause_pending and not self._closing)
+        self.pause_action.setEnabled(self.pause_button.isEnabled())
+        self.pause_button.setText("전환 중" if self._pause_pending else "재개" if self.paused else "일시정지")
+        self.pause_action.setText(self.pause_button.text())
+        if self.paused:
+            self.input_label.setText("입력 중지")
+            self.meter.level = 0
+            state = "일시정지 · 이전 작업 처리 중" if self.pending_count() else "일시정지"
+        count = self.pending_count()
+        failed = any(s and s.state == "error" for s in (translator, stt, logger))
+        slow = count > 1
+        ready = (translator and translator.state in ("ready", "busy", "busy_complex") and
+                 stt and stt.state not in ("loading", "calibrating"))
+        badge = "오류" if failed else "정지" if self.paused else "지연" if slow else "정상" if ready else "준비"
+        colors = theme_colors()
+        dark = QColor(colors["surface"]).lightness() < 128
+        tone = colors["muted"]
+        if failed:
+            tone = colors["error"]
+        elif slow:
+            tone = "#ffd083" if dark else "#905610"
+        elif ready and not self.paused:
+            tone = "#82d8b3" if dark else "#207057"
+        if self.state_label.property("tone") != tone:
+            self.state_label.setProperty("tone", tone)
+            self.state_label.setStyleSheet(f"color: {tone};")
+        info = [badge]
+        if self.store.latencies:
+            info.append(f"{sum(self.store.latencies)/len(self.store.latencies):.1f}초")
+        model = (translator.model if translator else "") or self.store.last_model
+        if model:
+            info.append(model.removeprefix("gemma4:").upper())
+        info.append(f"남은 번역 {count}건")
+        self.status_text = " · ".join(info)
+        self.state_label.setToolTip(f"{state}\n{self.status_text}\n최근 최대 5건의 발화 종료부터 번역 완료까지 평균")
+        if self.store.latencies and not failed and not self.paused:
+            state = self.status_text
         self.state_label.setText(state)
         self.unseen_label.setVisible(self.store.frozen)
         self.unseen_label.setText(f"새 발화 {self.store.unseen_count}")
@@ -512,6 +700,8 @@ class SubtitleOverlay(QWidget):
         loss = self.store.runtime.get("audio_loss")
         if loss:
             warnings.append(loss.detail)
+        if self.mode == "mini" and (self.paused or self.store.frozen):
+            warnings.insert(0, "입력 일시정지" if self.paused else "화면 고정 중")
         if now < self.store.warning_until:
             warnings.insert(0, self.store.warning)
         self.warning_label.setText("\n".join(warnings))
@@ -525,7 +715,15 @@ class SubtitleOverlay(QWidget):
         try:
             for _ in range(1000):
                 event = self.subtitle_queue.get_nowait()
+                if getattr(event, "component", None) == "input" and event.state in ("ready", "paused"):
+                    self.paused = event.state == "paused"
+                    self._pause_pending = False
                 changed = self.store.apply(event)
+                if self.bookmarks and isinstance(event, SubtitleEvent):
+                    try:
+                        updated = self.bookmarks.receive(event) or updated
+                    except OSError:
+                        self._bookmark_error()
                 updated = changed or updated
                 if changed and isinstance(event, SubtitleEvent) and event.kind == "en_ko":
                     completed.append(event)
@@ -555,17 +753,67 @@ class SubtitleOverlay(QWidget):
         self.latest_button.hide()
         self._render()
 
+    def toggle_pause(self):
+        if self.pause_button.isEnabled() and not self._closing:
+            self._pause_pending = True
+            self._refresh_status()
+            self.pause_requested.emit(not self.paused)
+
+    def enterEvent(self, event):
+        super().enterEvent(event)
+        if self.mode == "mini" and not self.click_through:
+            self.header.show()
+
+    def leaveEvent(self, event):
+        super().leaveEvent(event)
+        if self.mode == "mini":
+            self.header.hide()
+
+    def set_click_through(self, enabled):
+        enabled = enabled and self.mode == "mini"
+        if self.click_through == enabled:
+            return
+        self.click_through = enabled
+        rect, visible = self.geometry(), self.isVisible()
+        self.setWindowFlag(Qt.WindowType.WindowTransparentForInput, enabled)
+        self.setGeometry(rect)
+        if visible:
+            self.show()
+        self.header.setVisible(not enabled and (self.mode != "mini" or self.underMouse()))
+
+    def toggle_mini(self):
+        if self.mode != "mini":
+            self._previous_mode = self.mode
+            self.set_mode("mini")
+        else:
+            self.set_mode(self._previous_mode)
+
     def toggle_history(self):
+        self.set_mode("compact" if self.mode == "history" else "history")
+
+    def set_mode(self, mode):
         if self._closing:
             return
         self.preferences.save_geometry(self.mode, self.geometry())
-        self.mode = "history" if self.mode == "compact" else "compact"
+        self.set_click_through(False)
+        self.mode = mode
+        mini = mode == "mini"
+        self.input_label.setVisible(self.width() >= (590 if mode == "history" else 520))
+        self.title_label.setVisible(self.width() >= 540 or mode != "history")
+        self.content_layout.setAlignment(Qt.AlignmentFlag.AlignVCenter if mini else Qt.AlignmentFlag.AlignTop)
+        self.setMinimumHeight(100 if mini else 180)
+        self.header.setVisible(not mini or self.underMouse())
+        self.footer.setVisible(not mini)
+        self.grip.setVisible(not mini)
+        self.mini_button.setText("복귀" if mini else "미니")
+        self.filter_button.setVisible(mode == "history")
         self.history_button.setChecked(self.mode == "history")
         self.history_button.setText("접기" if self.mode == "history" else "기록")
         self.setGeometry(self.preferences.geometry(self.mode, self._screens()))
         self._follow_live = True
         self.latest_button.hide()
         self._render()
+        self._refresh_status()
 
     def open_settings(self):
         if self._closing:
@@ -574,6 +822,7 @@ class SubtitleOverlay(QWidget):
             self._settings_dialog = SettingsDialog(
                 self.preferences, self, self.complex_enabled, self.complex_model)
             self._settings_dialog.changed.connect(self._apply_preferences)
+            self._settings_dialog.glossary_requested.connect(self.glossary_requested.emit)
             self._settings_dialog.complex_changed.connect(self._change_complex)
         self._settings_dialog.show()
         self._settings_dialog.raise_()
@@ -595,9 +844,10 @@ class SubtitleOverlay(QWidget):
     def _apply_preferences(self):
         desired = self.preferences.always_on_top
         if bool(self.windowFlags() & Qt.WindowType.WindowStaysOnTopHint) != desired:
-            geometry = self.geometry()
+            geometry, visible = self.geometry(), self.isVisible()
             self.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint, desired)
-            self.show()
+            if visible:
+                self.show()
             self.setGeometry(geometry)
             if self._settings_dialog and self._settings_dialog.isVisible():
                 self._settings_dialog.raise_()
@@ -627,4 +877,4 @@ class SubtitleOverlay(QWidget):
             self.hide()
 
     def ensure_on_screen(self):
-        self.setGeometry(clamp_geometry(self.geometry(), self._screens()))
+        self.setGeometry(clamp_geometry(self.geometry(), self._screens(), (480, self.minimumHeight())))

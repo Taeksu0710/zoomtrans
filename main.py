@@ -13,6 +13,7 @@ from app_paths import VERSION, default_log_dir
 from audio_capture import AudioCapture, SystemAudioCapture, list_devices, CHUNK_SECONDS
 from logger import TranscriptLogger
 from messages import Broadcaster
+from meeting_data import Glossary, Bookmarks
 from session import MeetingSession, stop_pipeline
 from streaming_transcriber import StreamingTranscriber
 from transcriber import Transcriber
@@ -104,9 +105,12 @@ def create_session(args, silent):
                             complex_model=requested_model if complex_enabled else DEFAULT_COMPLEX_MODEL,
                             complex_enabled=complex_enabled)
     logger = TranscriptLogger(log_queue, filename, error_queue, status_sink=broadcast)
+    glossary = Glossary()
+    transcriber.glossary = translator.glossary = glossary
     print(f"[회의] STT={args.stt_mode} · 저장={filename}")
     return MeetingSession(capture, transcriber, translator, logger, subtitle_queue,
-                          error_queue, filename, args.model, performance=performance, broadcast=broadcast)
+                          error_queue, filename, args.model, performance=performance, broadcast=broadcast,
+                          glossary=glossary, bookmarks=Bookmarks(filename))
 
 
 def main():

@@ -33,6 +33,15 @@ def apply_application_theme(app):
         QPushButton:focus {{ border: 1px solid {c['blue']}; }}
         QPushButton[primary="true"] {{ background: {c['blue_fill']}; color: {c['blue']}; }}
         QPushButton:disabled {{ color: {c['muted']}; }}
+        QPushButton::menu-indicator {{ width: 0; height: 0; }}
+        QLineEdit, QTableWidget, QComboBox {{
+            color: {c['text']}; background: {c['surface']}; border: 1px solid {c['line']};
+            border-radius: 6px; padding: 6px; selection-background-color: {c['blue_fill']};
+            selection-color: {c['text']}; gridline-color: {c['line']};
+        }}
+        QHeaderView::section {{
+            color: {c['muted']}; background: {c['hover']}; padding: 6px; border: 0;
+        }}
         QCheckBox {{ color: {c['text']}; spacing: 9px; }}
         QSlider::groove:horizontal {{ height: 4px; background: {c['line']}; border-radius: 2px; }}
         QSlider::sub-page:horizontal {{ background: {c['blue']}; border-radius: 2px; }}

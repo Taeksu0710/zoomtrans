@@ -5,13 +5,14 @@ import signal
 import threading
 from pathlib import Path
 
-from PySide6.QtCore import QEvent, QObject, QTimer, Signal, Qt
-from PySide6.QtGui import QFont, QIcon
+from PySide6.QtCore import QEvent, QObject, QTimer, Signal, Qt, QUrl
+from PySide6.QtGui import QFont, QIcon, QDesktopServices
 from PySide6.QtWidgets import (
-    QApplication, QDialog, QHBoxLayout, QProgressBar, QTextBrowser, QVBoxLayout,
+    QApplication, QDialog, QHBoxLayout, QProgressBar, QTextBrowser, QVBoxLayout, QSystemTrayIcon, QMenu,
 )
 
 from overlay import SubtitleOverlay
+from meeting_dialogs import GlossaryDialog, InterimDialog
 from summarizer import MeetingSummarizer
 from ui_widgets import apply_application_theme, button, label
 
@@ -132,6 +133,52 @@ class SummaryDialog(ProgressDialog):
             QDialog.reject(self)
 
 
+class MeetingTray(QSystemTrayIcon):
+    def __init__(self, panel, folder, parent):
+        super().__init__(QApplication.windowIcon(), parent)
+        self.panel = panel
+        self.menu = QMenu()
+        self.setContextMenu(self.menu)
+        self.status = self.menu.addAction("ZoomTrans")
+        self.status.setEnabled(False)
+        self.menu.addSeparator()
+        self.visibility = self.menu.addAction("자막 숨기기", self.toggle_visibility)
+        self.mini = self.menu.addAction("미니 자막", panel.toggle_mini)
+        self.mini.setCheckable(True)
+        self.transparent = self.menu.addAction("미니 자막 클릭 통과")
+        self.transparent.setCheckable(True)
+        self.transparent.triggered.connect(panel.set_click_through)
+        self.menu.addAction(panel.pause_action)
+        self.menu.addAction("중요 발화 저장·해제", lambda: panel.bookmark_requested.emit())
+        self.menu.addAction("중간 요약…", lambda: panel.summary_requested.emit())
+        self.menu.addSeparator()
+        self.menu.addAction("회의록 폴더 열기", lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(str(folder))))
+        self.menu.addAction("설정…", panel.open_settings)
+        self.menu.addAction("회의 종료", panel.request_shutdown)
+        self.menu.aboutToShow.connect(self.refresh)
+        self.timer = QTimer(self)
+        self.timer.timeout.connect(self.refresh)
+        self.timer.start(1000)
+        self.refresh()
+
+    def toggle_visibility(self):
+        if self.panel.isVisible():
+            self.panel.hide()
+        else:
+            self.panel.show()
+            self.panel.raise_()
+
+    def refresh(self):
+        panel = self.panel
+        text = f"{panel.elapsed_label.text()}  ·  {panel.status_text}"
+        self.status.setText(text)
+        self.setToolTip("ZoomTrans · " + text)
+        self.visibility.setText("자막 숨기기" if panel.isVisible() else "자막 표시")
+        self.mini.setChecked(panel.mode == "mini")
+        self.transparent.setEnabled(panel.mode == "mini")
+        self.transparent.setChecked(panel.click_through)
+
+
 class DesktopController(QObject):
     stopped = Signal(object)
     progress = Signal(str)
@@ -144,6 +191,9 @@ class DesktopController(QObject):
         self.has_transcript = has_transcript
         self.session = None
         self.overlay = None
+        self.tray = None
+        self.interim = None
+        self.glossary_dialog = None
         self.dialog = None
         self.errors = []
         self.exit_code = 0
@@ -208,15 +258,45 @@ class DesktopController(QObject):
                                                  self.session.translator.complex_model)
             self.overlay.complex_changed.connect(self.session.translator.set_complex_enabled)
             self.overlay.shutdown_requested.connect(self.shutdown)
+            if getattr(self.session, "broadcast", None):
+                self.overlay.pending_count = lambda: self.session.broadcast.pending_translations
+                self.overlay.bookmarks = self.session.bookmarks
+                self.overlay.pause_requested.connect(self.session.set_paused)
+                self.overlay.glossary_requested.connect(self.open_glossary)
+                self.overlay.summary_requested.connect(self.open_interim)
             for screen in self.app.screens():
                 screen.availableGeometryChanged.connect(self.overlay.ensure_on_screen)
             self.app.screenRemoved.connect(self.overlay.ensure_on_screen)
             self.overlay.show()
+            if QSystemTrayIcon.isSystemTrayAvailable():
+                self.tray = MeetingTray(self.overlay, Path(self.session.log_filename).resolve().parent, self)
+                self.tray.show()
             self.error_timer.start()
             self.session.start()
         except Exception as exc:
             self.errors.append(f"프로그램을 시작할 수 없습니다: {exc}")
             self.shutdown()
+
+    def open_glossary(self):
+        if self.closing:
+            return
+        if not self.glossary_dialog or not self.glossary_dialog.isVisible():
+            self.glossary_dialog = GlossaryDialog(self.session.glossary)
+        self.glossary_dialog.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint, self.overlay.preferences.always_on_top)
+        self.glossary_dialog.show()
+        self.glossary_dialog.raise_()
+        self.glossary_dialog.activateWindow()
+
+    def open_interim(self):
+        if self.closing:
+            return
+        if self.interim is None:
+            self.interim = InterimDialog(self.session)
+            self.interim.start()
+        self.interim.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint, self.overlay.preferences.always_on_top)
+        self.interim.show()
+        self.interim.raise_()
+        self.interim.activateWindow()
 
     def _poll_errors(self):
         if not self.session or self.closing:
@@ -234,6 +314,13 @@ class DesktopController(QObject):
             return
         self.closing = True
         self.error_timer.stop()
+        if self.interim:
+            self.interim.stop()
+        if self.glossary_dialog:
+            self.glossary_dialog.reject()
+        if self.tray:
+            self.tray.timer.stop()
+            self.tray.hide()
         if self.dialog:
             self.dialog.hide()
         if self.overlay:
@@ -252,6 +339,8 @@ class DesktopController(QObject):
         def worker():
             try:
                 errors = self.session.stop(self.progress.emit)
+                if self.interim and self.interim.worker:
+                    self.interim.worker.join()
             except Exception as exc:
                 errors = [f"프로그램 종료 실패: {exc}"]
             self.stopped.emit(errors)
@@ -272,6 +361,11 @@ class DesktopController(QObject):
 
     def _stopped(self, errors):
         self.progress_timer.stop()
+        if self.overlay:
+            try:
+                self.overlay.finish_bookmarks()
+            except OSError as exc:
+                self.errors.append(f"중요 발화 번역 저장 실패: {exc}")
         self.errors.extend(errors)
         bus = getattr(self.session, "broadcast", None)
         warning = "\n".join(bus.warnings.values()) if bus else ""

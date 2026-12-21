@@ -56,11 +56,11 @@ class PresentationSettings:
     def geometry(self, mode, screens):
         saved = self.backend.value(f"geometry/{mode}")
         if not isinstance(saved, QRect) or not saved.isValid():
-            width, height = (720, 240) if mode == "compact" else (900, 520)
+            width, height = {"compact": (720, 240), "mini": (720, 120), "history": (900, 520)}[mode]
             screen = screens[0]
             saved = QRect(screen.center().x() - width // 2,
                           screen.bottom() - height - 60, width, height)
-        return clamp_geometry(saved, screens)
+        return clamp_geometry(saved, screens, (480, 100) if mode == "mini" else (480, 180))
 
     def save_geometry(self, mode, rect):
         self.backend.setValue(f"geometry/{mode}", rect)

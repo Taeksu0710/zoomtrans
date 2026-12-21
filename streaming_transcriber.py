@@ -52,6 +52,7 @@ class StreamingTranscriber(Transcriber):
         try:
             result = mlx_whisper.transcribe(
                 self._normalize(buffer), path_or_hf_repo=self._model_path,
+                initial_prompt=self._prompt(len(buffer)) if self.glossary and self.glossary.hint() else None,
                 language=None, temperature=STT_TEMPERATURE,
                 compression_ratio_threshold=2.4, logprob_threshold=-1.0,
                 no_speech_threshold=NO_SPEECH_THRESHOLD, word_timestamps=False,
